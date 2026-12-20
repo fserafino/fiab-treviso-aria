@@ -269,7 +269,13 @@
     const hasArpav = arpavSeries.some((v) => v !== null);
     const hasSc = scSeries.some((v) => v !== null);
 
-    const legendItems = ["Previsione SPIAIR"];
+    const legendItems = [
+      {
+        name: "Previsione SPIAIR",
+        icon: "path://M0,4 H4 V6 H0 Z M6,4 H9.5 V6 H6 Z M13,2.8 A2.2,2.2 0 1,0 13,7.2 A2.2,2.2 0 1,0 13,2.8 Z M16.5,4 H20 V6 H16.5 Z M22,4 H26 V6 H22 Z",
+        itemStyle: { color: "#d97706" },
+      },
+    ];
     if (hasArpav) legendItems.push("ARPAV ufficiale");
     if (hasSc) legendItems.push("Sensor.Community");
 
