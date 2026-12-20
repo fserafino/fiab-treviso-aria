@@ -30,6 +30,47 @@
     return `${d}/${m} ${hhmm}`;
   }
 
+  function formatFullHourDateTime(ts) {
+    if (!ts || ts.length < 16) return ts || "—";
+    const [y, m, d] = ts.slice(0, 10).split("-");
+    const hhmm = ts.slice(11, 16);
+    return `${d}/${m}/${y} ${hhmm}`;
+  }
+
+  function todayRomeIso() {
+    try {
+      return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Rome" }).format(new Date());
+    } catch {
+      return new Date().toISOString().slice(0, 10);
+    }
+  }
+
+  function addDaysIso(isoDate, deltaDays) {
+    const [y, m, d] = isoDate.slice(0, 10).split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+    return dt.toISOString().slice(0, 10);
+  }
+
+  function computeConsecutiveExceedances(cityData, todayIso, threshold, minHours) {
+    if (!cityData.arpav_station) return null;
+    const daily = cityData.daily || {};
+    let streak = 0;
+    let cursor = addDaysIso(todayIso, -1);
+    while (true) {
+      const rec = daily[cursor]?.arpav;
+      if (!rec || rec.pm10 === undefined || (rec.pm10_hours || 0) < minHours) {
+        break;
+      }
+      if (rec.pm10 > threshold) {
+        streak += 1;
+        cursor = addDaysIso(cursor, -1);
+      } else {
+        break;
+      }
+    }
+    return streak;
+  }
+
   function formatDateTimeIt(isoTs) {
     if (!isoTs) return "—";
     const dt = new Date(isoTs);
@@ -115,9 +156,12 @@
     const thresholds = state.dataset.meta?.thresholds || { pm10: 50, pm25: 25 };
     const minHours = state.dataset.meta?.min_valid_hours || DEFAULT_MIN_VALID_HOURS;
     const hourly = cityData.hourly || [];
-    const latestHourly = hourly.length > 0 ? hourly[hourly.length - 1] : null;
+    const latestHourlyPm10 = [...hourly].reverse().find((h) => h.pm10 !== undefined && h.pm10 !== null);
+    const latestHourlyPm25 = [...hourly].reverse().find((h) => h.pm25 !== undefined && h.pm25 !== null);
+    const todayIso = todayRomeIso();
+    const tomorrowIso = addDaysIso(todayIso, 1);
 
-    // 1. PM10 ARPAV
+    // 1. PM10 MEDIA GIORNALIERA ARPAV
     const kpiPm10Val = document.getElementById("kpi-pm10-val");
     const kpiPm10Badge = document.getElementById("kpi-pm10-badge");
     const kpiPm10Meta = document.getElementById("kpi-pm10-meta");
@@ -129,15 +173,11 @@
 
     if (anyArpavPm10) {
       const val = anyArpavPm10.arpav.pm10;
-      const hrs = anyArpavPm10.arpav.pm10_hours || 0;
-      const partialNote = hrs < minHours ? ` (parziale ${hrs}/24h)` : "";
       kpiPm10Val.textContent = `${formatNum(val)} µg/m³`;
       setBadge(kpiPm10Badge, val, thresholds.pm10);
-      const hourlyNote =
-        latestHourly && latestHourly.pm10 !== undefined
-          ? ` · Ultimo orario: ${formatNum(latestHourly.pm10)} (${formatHourLabel(latestHourly.timestamp)})`
-          : "";
-      kpiPm10Meta.textContent = `Media ${formatDateIt(anyArpavPm10.date)}${partialNote}${hourlyNote}`;
+      kpiPm10Meta.textContent = latestHourlyPm10
+        ? `Ultimo aggiornamento: ${formatNum(latestHourlyPm10.pm10)} µg/m³ (${formatFullHourDateTime(latestHourlyPm10.timestamp)})`
+        : `Ultimo aggiornamento: ${formatNum(val)} µg/m³ (${formatDateIt(anyArpavPm10.date)})`;
     } else {
       kpiPm10Val.textContent = "N/D";
       setBadge(kpiPm10Badge, null, thresholds.pm10);
@@ -146,7 +186,7 @@
         : "Nessuna centralina ARPAV locale";
     }
 
-    // 2. PM2.5 (ARPAV o Sensor.Community)
+    // 2. PM2.5 MEDIA GIORNALIERA UFFICIALE ARPAV (solo dato ufficiale ARPAV)
     const kpiPm25Val = document.getElementById("kpi-pm25-val");
     const kpiPm25Badge = document.getElementById("kpi-pm25-badge");
     const kpiPm25Meta = document.getElementById("kpi-pm25-meta");
@@ -154,71 +194,48 @@
     const validArpavPm25 = [...entries]
       .reverse()
       .find((e) => e.arpav && e.arpav.pm25 !== undefined && (e.arpav.pm25_hours || 0) >= minHours);
-    const latestScPm25 = [...entries]
-      .reverse()
-      .find((e) => e.sensor_community && e.sensor_community.pm25 !== undefined);
+    const anyArpavPm25 = validArpavPm25 || [...entries].reverse().find((e) => e.arpav && e.arpav.pm25 !== undefined);
 
-    if (validArpavPm25) {
-      const val = validArpavPm25.arpav.pm25;
+    if (anyArpavPm25) {
+      const val = anyArpavPm25.arpav.pm25;
       kpiPm25Val.textContent = `${formatNum(val)} µg/m³`;
       setBadge(kpiPm25Badge, val, thresholds.pm25);
-      const scText = latestScPm25
-        ? ` · Civico (${formatSensorLabel(cityData, latestScPm25.sensor_community)}): ${formatNum(latestScPm25.sensor_community.pm25)} (${formatShortDate(latestScPm25.date)})`
-        : "";
-      kpiPm25Meta.textContent = `ARPAV ${formatDateIt(validArpavPm25.date)}${scText}`;
-    } else if (latestScPm25) {
-      const val = latestScPm25.sensor_community.pm25;
-      kpiPm25Val.textContent = `${formatNum(val)} µg/m³`;
-      setBadge(kpiPm25Badge, val, thresholds.pm25);
-      kpiPm25Meta.textContent = `Sensor.Community ${formatSensorLabel(cityData, latestScPm25.sensor_community)} (${formatDateIt(latestScPm25.date)})`;
-    } else if (latestHourly && latestHourly.pm25 !== undefined) {
-      kpiPm25Val.textContent = `${formatNum(latestHourly.pm25)} µg/m³`;
-      setBadge(kpiPm25Badge, latestHourly.pm25, thresholds.pm25);
-      kpiPm25Meta.textContent = `Ultimo orario ARPAV (${formatHourLabel(latestHourly.timestamp)})`;
+      kpiPm25Meta.textContent = latestHourlyPm25
+        ? `Ultimo aggiornamento: ${formatNum(latestHourlyPm25.pm25)} µg/m³ (${formatFullHourDateTime(latestHourlyPm25.timestamp)})`
+        : `Ultimo aggiornamento: ${formatNum(val)} µg/m³ (${formatDateIt(anyArpavPm25.date)})`;
     } else {
       kpiPm25Val.textContent = "N/D";
       setBadge(kpiPm25Badge, null, thresholds.pm25);
-      const hasKnown = (cityData.known_sensors || []).length > 0 || Boolean(cityData.sensor_community_id);
-      kpiPm25Meta.textContent = hasKnown
-        ? "In attesa di dati PM2.5"
-        : "Nessun sensore PM2.5 attivo al momento";
+      kpiPm25Meta.textContent = cityData.arpav_station
+        ? "In attesa di rilevazioni ARPAV"
+        : "Nessuna centralina ARPAV locale";
     }
 
-    // 3. Previsione SPIAIR
+    // 3. Previsione PM10 per il giorno dopo (SPIAIR)
+    const kpiFcLabel = document.getElementById("kpi-fc-label");
     const kpiFcVal = document.getElementById("kpi-fc-val");
-    const kpiFcMeta = document.getElementById("kpi-fc-meta");
-    const forecasts = entries.filter((e) => e.forecast && e.forecast.min !== undefined);
-    if (forecasts.length > 0) {
-      const latestFc = forecasts[forecasts.length - 1];
-      const prevFc = forecasts.length > 1 ? forecasts[forecasts.length - 2] : null;
-      kpiFcVal.textContent = `${formatNum(latestFc.forecast.min, 0)}–${formatNum(latestFc.forecast.max, 0)} µg/m³`;
-      const prevNote = prevFc
-        ? ` · ${formatShortDate(prevFc.date)}: ${formatNum(prevFc.forecast.min, 0)}–${formatNum(prevFc.forecast.max, 0)}`
-        : "";
-      kpiFcMeta.textContent = `Per il ${formatDateIt(latestFc.date)}${prevNote}`;
+    const allDaily = cityData.daily || {};
+    const allForecastDates = Object.keys(allDaily)
+      .sort()
+      .filter((d) => allDaily[d]?.forecast && allDaily[d].forecast.min !== undefined);
+    const targetFcDate = allDaily[tomorrowIso]?.forecast
+      ? tomorrowIso
+      : allForecastDates[allForecastDates.length - 1] || tomorrowIso;
+    const targetFc = allDaily[targetFcDate]?.forecast;
+
+    kpiFcLabel.textContent = `Previsione PM10 per ${formatShortDate(targetFcDate)} (SPIAIR)`;
+    if (targetFc) {
+      kpiFcVal.textContent = `${formatNum(targetFc.min, 0)}–${formatNum(targetFc.max, 0)} µg/m³`;
     } else {
       kpiFcVal.textContent = "N/D";
-      kpiFcMeta.textContent = "Nessuna previsione disponibile";
     }
 
-    // 4. Superamenti soglia PM10
+    // 4. Giorni consecutivi fuori norma (precedenti al giorno corrente)
     const kpiExcVal = document.getElementById("kpi-exc-val");
     const kpiExcMeta = document.getElementById("kpi-exc-meta");
-    const arpavDays = entries.filter(
-      (e) => e.arpav && e.arpav.pm10 !== undefined && (e.arpav.pm10_hours || 0) >= minHours
-    );
-    if (arpavDays.length > 0) {
-      const exceedances = arpavDays.filter((e) => e.arpav.pm10 > thresholds.pm10).length;
-      kpiExcVal.textContent = `${exceedances} / ${arpavDays.length}`;
-      kpiExcMeta.textContent = `Giorni ARPAV > ${thresholds.pm10} µg/m³`;
-    } else if (forecasts.length > 0) {
-      const exceedances = forecasts.filter((e) => e.forecast.max > thresholds.pm10).length;
-      kpiExcVal.textContent = `${exceedances} / ${forecasts.length}`;
-      kpiExcMeta.textContent = `Giorni con max previsto > ${thresholds.pm10} µg/m³`;
-    } else {
-      kpiExcVal.textContent = "—";
-      kpiExcMeta.textContent = "Nel periodo selezionato";
-    }
+    const streak = computeConsecutiveExceedances(cityData, todayIso, thresholds.pm10, minHours);
+    kpiExcVal.textContent = streak === null ? "N/D" : `${streak}`;
+    kpiExcMeta.textContent = `media ARPAV giornaliera PM10 > ${thresholds.pm10} µg/m³`;
   }
 
   function renderPm10DailyChart(cityData, entries) {
@@ -582,8 +599,8 @@
     if (!cityData.arpav_station) {
       noticeEl.hidden = false;
       noticeEl.textContent = hasScData
-        ? `Per ${cityData.name} sono visualizzate le previsioni SPIAIR/CAMx e le medie dei sensori civici Sensor.Community locali nei giorni in cui risultano attivi (non è presente una centralina ufficiale ARPAV locale).`
-        : `Per ${cityData.name} non è presente una centralina ufficiale ARPAV locale; i dati dei sensori civici Sensor.Community della zona vengono integrati automaticamente nei giorni in cui risultano attivi.`;
+        ? `Per ${cityData.name} sono visualizzate le previsioni SPIAIR/CAMx e le medie dei sensori civici Sensor.Community locali nei giorni in cui risultano attivi (non è presente una centralina ufficiale ARPAV locale)`
+        : `Per ${cityData.name} non è presente una centralina ufficiale ARPAV locale; i dati dei sensori civici Sensor.Community della zona vengono integrati automaticamente nei giorni in cui risultano attivi`;
     } else {
       noticeEl.hidden = true;
     }
@@ -632,7 +649,7 @@
     } catch (err) {
       const errEl = document.getElementById("error-banner");
       errEl.hidden = false;
-      errEl.textContent = `Impossibile caricare i dati della qualità dell'aria (${err.message}).`;
+      errEl.textContent = `Impossibile caricare i dati della qualità dell'aria (${err.message})`;
       document.getElementById("last-updated").textContent = "Dati non disponibili";
     }
   }

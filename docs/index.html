@@ -33,7 +33,7 @@
 
     <section class="kpi-grid" aria-label="Indicatori principali">
       <article class="kpi-card">
-        <span class="kpi-label">PM10 Ufficiale (ARPAV)</span>
+        <span class="kpi-label">PM10 MEDIA GIORNALIERA ARPAV</span>
         <div class="kpi-value-row">
           <strong class="kpi-value" id="kpi-pm10-val">—</strong>
           <span class="kpi-badge" id="kpi-pm10-badge" hidden></span>
@@ -42,7 +42,7 @@
       </article>
 
       <article class="kpi-card">
-        <span class="kpi-label">PM2.5 (ARPAV / Civico)</span>
+        <span class="kpi-label">PM2.5 MEDIA GIORNALIERA UFFICIALE ARPAV</span>
         <div class="kpi-value-row">
           <strong class="kpi-value" id="kpi-pm25-val">—</strong>
           <span class="kpi-badge" id="kpi-pm25-badge" hidden></span>
@@ -51,19 +51,18 @@
       </article>
 
       <article class="kpi-card">
-        <span class="kpi-label">Previsione PM10 (SPIAIR)</span>
+        <span class="kpi-label" id="kpi-fc-label">Previsione PM10 (SPIAIR)</span>
         <div class="kpi-value-row">
           <strong class="kpi-value" id="kpi-fc-val">—</strong>
         </div>
-        <span class="kpi-meta" id="kpi-fc-meta">—</span>
       </article>
 
       <article class="kpi-card">
-        <span class="kpi-label">Giorni PM10 &gt; 50 µg/m³</span>
+        <span class="kpi-label">Giorni consecutivi fuori norma</span>
         <div class="kpi-value-row">
           <strong class="kpi-value" id="kpi-exc-val">—</strong>
         </div>
-        <span class="kpi-meta" id="kpi-exc-meta">Nel periodo selezionato</span>
+        <span class="kpi-meta" id="kpi-exc-meta">media ARPAV giornaliera PM10 &gt; 50 µg/m³</span>
       </article>
     </section>
 
@@ -72,7 +71,7 @@
         <div>
           <h2>Andamento orario ultime 48 ore (ARPAV)</h2>
           <p class="chart-desc">
-            Utile per scegliere le fasce orarie migliori per pedalare. Il limite di 50 µg/m³ si applica alla media delle 24 ore.
+            Utile per scegliere le fasce orarie migliori per pedalare. Il limite di 50 µg/m³ si applica alla media delle 24 ore
           </p>
         </div>
       </div>
@@ -84,7 +83,7 @@
         <div>
           <h2>PM2.5 giornaliero (ARPAV vs Sensor.Community)</h2>
           <p class="chart-desc">
-            Confronto tra centralina ufficiale (PM2.52) e sensore civico; soglia di riferimento 25 µg/m³.
+            Confronto tra centralina ufficiale (PM2.5) e sensore civico; linea tratteggiata rossa = limite giornaliero di legge 25 µg/m³
           </p>
         </div>
       </div>
@@ -96,7 +95,7 @@
         <div>
           <h2>PM10 giornaliero: previsioni SPIAIR vs rilevazioni</h2>
           <p class="chart-desc">
-            Fascia arancione = intervallo previsto (min–max); linea tratteggiata rossa = limite giornaliero UE (50 µg/m³).
+            Confronto tra centralina ufficiale (PM10), sensore civico e previsione SPIAIR (ARPAV); fascia arancione = intervallo previsto da SPIAIR (min–max); linea tratteggiata rossa = limite giornaliero di legge 50 µg/m³
           </p>
         </div>
       </div>
@@ -106,9 +105,9 @@
     <section class="legend-card" aria-label="Informazioni sulle fonti">
       <h3>Come leggere le tre fonti</h3>
       <ul>
-        <li><strong>ARPAV (dati ufficiali):</strong> centralina di riferimento <em>TV Via Lancieri</em> (cod. 500000021); medie giornaliere calcolate sui dati orari ufficiali (PM10 e PM2.5, considerate valide con almeno 18 ore su 24).</li>
-        <li><strong>SPIAIR / CAMx (previsioni):</strong> modello previsionale ARPAV su griglia (~4 km) per oggi, domani e dopodomani; indica la fascia min–max prevista per il PM10 medio giornaliero.</li>
-        <li><strong>Sensor.Community / Luftdaten (sensori civici):</strong> centraline partecipative ottiche (a Treviso <em>SDS011 #53070</em> e a Castelfranco Veneto i sensori locali quando attivi); misurano PM10 e PM2.5 con criteri diversi rispetto agli strumenti ufficiali.</li>
+        <li><strong>ARPAV (dati ufficiali):</strong> centralina di riferimento <em>TV Via Lancieri</em> (cod. 500000021); medie giornaliere calcolate sui dati orari ufficiali (PM10 e PM2.5, considerate valide con almeno 18 ore su 24)</li>
+        <li><strong>SPIAIR / CAMx (previsioni):</strong> modello previsionale ARPAV su griglia (~4 km) per oggi, domani e dopodomani nel quadrato contenente la centrale di via Lancieri; indica la fascia min–max prevista per il PM10 medio giornaliero</li>
+        <li><strong>Sensor.Community / Luftdaten (sensori civici):</strong> centraline partecipative ottiche misurano PM10 e PM2.5 con criteri diversi e precisione inferiore rispetto agli strumenti ufficiali</li>
       </ul>
     </section>
   </main>
