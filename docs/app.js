@@ -252,7 +252,7 @@
     const hasArpav = arpavSeries.some((v) => v !== null);
     const hasSc = scSeries.some((v) => v !== null);
 
-    const legendItems = ["Previsione SPIAIR (fascia)"];
+    const legendItems = ["Previsione SPIAIR"];
     if (hasArpav) legendItems.push("ARPAV ufficiale");
     if (hasSc) legendItems.push("Sensor.Community");
 
@@ -269,20 +269,23 @@
         data: fcBase,
       },
       {
-        name: "Previsione SPIAIR (fascia)",
+        name: "_fc_band",
         type: "line",
         stack: "forecast",
         symbol: "none",
         lineStyle: { opacity: 0 },
+        itemStyle: { color: "#d97706" },
         areaStyle: { color: "rgba(217, 119, 6, 0.22)" },
+        tooltip: { show: false },
+        silent: true,
         data: fcBand,
       },
       {
-        name: "_fc_mid",
+        name: "Previsione SPIAIR",
         type: "line",
         symbol: "circle",
         symbolSize: 5,
-        lineStyle: { color: "#d97706", width: 1.5, type: "dashed" },
+        lineStyle: { color: "#d97706", width: 2, type: "dashed" },
         itemStyle: { color: "#d97706" },
         tooltip: { show: false },
         data: fcMid,
@@ -383,6 +386,15 @@
       },
       true
     );
+
+    chart.off("legendselectchanged");
+    chart.on("legendselectchanged", (evt) => {
+      if (evt.name === "Previsione SPIAIR") {
+        const actionType = evt.selected["Previsione SPIAIR"] ? "legendSelect" : "legendUnSelect";
+        chart.dispatchAction({ type: actionType, name: "_fc_base" });
+        chart.dispatchAction({ type: actionType, name: "_fc_band" });
+      }
+    });
   }
 
   function renderHourlyChart(cityData) {

@@ -67,7 +67,31 @@
       </article>
     </section>
 
-    <section class="chart-card">
+    <section class="chart-card" id="card-hourly">
+      <div class="chart-header">
+        <div>
+          <h2>Andamento orario ultime 48 ore (ARPAV)</h2>
+          <p class="chart-desc">
+            Utile per scegliere le fasce orarie migliori per pedalare. Il limite di 50 µg/m³ si applica alla media delle 24 ore.
+          </p>
+        </div>
+      </div>
+      <div id="chart-hourly" class="chart-box" aria-label="Grafico orario ultime 48 ore"></div>
+    </section>
+
+    <section class="chart-card" id="card-pm25">
+      <div class="chart-header">
+        <div>
+          <h2>PM2.5 giornaliero (ARPAV vs Sensor.Community)</h2>
+          <p class="chart-desc">
+            Confronto tra centralina ufficiale (PM2.52) e sensore civico; soglia di riferimento 25 µg/m³.
+          </p>
+        </div>
+      </div>
+      <div id="chart-pm25-daily" class="chart-box" aria-label="Grafico PM2.5 giornaliero"></div>
+    </section>
+
+    <section class="chart-card" id="card-pm10">
       <div class="chart-header">
         <div>
           <h2>PM10 giornaliero: previsioni SPIAIR vs rilevazioni</h2>
@@ -78,32 +102,6 @@
       </div>
       <div id="chart-pm10-daily" class="chart-box" aria-label="Grafico PM10 giornaliero"></div>
     </section>
-
-    <div class="two-col" id="secondary-charts">
-      <section class="chart-card" id="card-hourly">
-        <div class="chart-header">
-          <div>
-            <h2>Andamento orario ultime 48 ore (ARPAV)</h2>
-            <p class="chart-desc">
-              Utile per scegliere le fasce orarie migliori per pedalare. Il limite di 50 µg/m³ si applica alla media delle 24 ore.
-            </p>
-          </div>
-        </div>
-        <div id="chart-hourly" class="chart-box chart-box-sm" aria-label="Grafico orario ultime 48 ore"></div>
-      </section>
-
-      <section class="chart-card" id="card-pm25">
-        <div class="chart-header">
-          <div>
-            <h2>PM2.5 giornaliero (ARPAV vs Sensor.Community)</h2>
-            <p class="chart-desc">
-              Confronto tra centralina ufficiale (PM2.52) e sensore civico; soglia di riferimento 25 µg/m³.
-            </p>
-          </div>
-        </div>
-        <div id="chart-pm25-daily" class="chart-box chart-box-sm" aria-label="Grafico PM2.5 giornaliero"></div>
-      </section>
-    </div>
 
     <section class="legend-card" aria-label="Informazioni sulle fonti">
       <h3>Come leggere le tre fonti</h3>
