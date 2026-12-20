@@ -611,6 +611,16 @@
       noticeEl.hidden = true;
     }
 
+    const spiairLegendEl = document.getElementById("spiair-legend-text");
+    if (spiairLegendEl) {
+      const areaLabel =
+        state.city === "castelfranco"
+          ? "nel quadrato contenente il centro di Castelfranco"
+          : "nel quadrato contenente la centrale di via Lancieri";
+      spiairLegendEl.textContent =
+        `modello previsionale ARPAV su griglia (~4 km) per oggi, domani e dopodomani ${areaLabel}; indica la fascia min–max prevista per il PM10 medio giornaliero`;
+    }
+
     renderKPIs(cityData, entries);
     renderPm10DailyChart(cityData, entries);
     renderHourlyChart(cityData);
