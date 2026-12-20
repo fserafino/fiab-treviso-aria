@@ -174,6 +174,7 @@ body {
 .kpi-meta {
   font-size: 0.78rem;
   color: var(--muted);
+  white-space: pre-line;
 }
 
 .chart-card {

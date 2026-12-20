@@ -176,8 +176,8 @@
       kpiPm10Val.textContent = `${formatNum(val)} µg/m³`;
       setBadge(kpiPm10Badge, val, thresholds.pm10);
       kpiPm10Meta.textContent = latestHourlyPm10
-        ? `Ultimo aggiornamento: ${formatNum(latestHourlyPm10.pm10)} µg/m³ (${formatFullHourDateTime(latestHourlyPm10.timestamp)})`
-        : `Ultimo aggiornamento: ${formatNum(val)} µg/m³ (${formatDateIt(anyArpavPm10.date)})`;
+        ? `Ultimo aggiornamento: ${formatNum(latestHourlyPm10.pm10)} µg/m³\n(${formatFullHourDateTime(latestHourlyPm10.timestamp)})`
+        : `Ultimo aggiornamento: ${formatNum(val)} µg/m³\n(${formatDateIt(anyArpavPm10.date)})`;
     } else {
       kpiPm10Val.textContent = "N/D";
       setBadge(kpiPm10Badge, null, thresholds.pm10);
@@ -201,8 +201,8 @@
       kpiPm25Val.textContent = `${formatNum(val)} µg/m³`;
       setBadge(kpiPm25Badge, val, thresholds.pm25);
       kpiPm25Meta.textContent = latestHourlyPm25
-        ? `Ultimo aggiornamento: ${formatNum(latestHourlyPm25.pm25)} µg/m³ (${formatFullHourDateTime(latestHourlyPm25.timestamp)})`
-        : `Ultimo aggiornamento: ${formatNum(val)} µg/m³ (${formatDateIt(anyArpavPm25.date)})`;
+        ? `Ultimo aggiornamento: ${formatNum(latestHourlyPm25.pm25)} µg/m³\n(${formatFullHourDateTime(latestHourlyPm25.timestamp)})`
+        : `Ultimo aggiornamento: ${formatNum(val)} µg/m³\n(${formatDateIt(anyArpavPm25.date)})`;
     } else {
       kpiPm25Val.textContent = "N/D";
       setBadge(kpiPm25Badge, null, thresholds.pm25);
