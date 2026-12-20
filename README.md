@@ -16,7 +16,6 @@ Cruscotto web statico e pipeline automatica (100% gratuiti su GitHub Pages + Git
 - `tests/test_fetch_air_quality.py` — Test unitari `unittest`.
 - `docs/` — Cruscotto statico (`index.html`, `styles.css`, `app.js`, `data/air_quality.json`) pronto per GitHub Pages.
 - `.github/workflows/update-air-quality.yml` — Workflow schedulato **ogni 6 ore** per aggiornare automaticamente i dati.
-- `scriptDrive.txt` — Script Google Apps Script originario di riferimento.
 
 ---
 
