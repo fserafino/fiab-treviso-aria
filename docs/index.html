@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Qualità dell'aria · Treviso e Castelfranco · FIAB</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <main class="dashboard" id="dashboard-root">
+    <header class="topbar">
+      <div class="topbar-title">
+        <h1>Qualità dell'aria</h1>
+        <p class="subtitle" id="last-updated">Caricamento dati…</p>
+      </div>
+      <div class="controls" aria-label="Filtri cruscotto">
+        <div class="segmented" role="group" aria-label="Città">
+          <button type="button" class="seg-btn active" data-city="treviso">Treviso</button>
+          <button type="button" class="seg-btn" data-city="castelfranco">Castelfranco Veneto</button>
+        </div>
+        <div class="segmented" role="group" aria-label="Periodo">
+          <button type="button" class="seg-btn" data-range="7">7g</button>
+          <button type="button" class="seg-btn active" data-range="30">30g</button>
+          <button type="button" class="seg-btn" data-range="all">Tutto</button>
+        </div>
+      </div>
+    </header>
+
+    <div id="city-notice" class="notice" hidden></div>
+    <div id="error-banner" class="notice notice-error" hidden></div>
+
+    <section class="kpi-grid" aria-label="Indicatori principali">
+      <article class="kpi-card">
+        <span class="kpi-label">PM10 Ufficiale (ARPAV)</span>
+        <div class="kpi-value-row">
+          <strong class="kpi-value" id="kpi-pm10-val">—</strong>
+          <span class="kpi-badge" id="kpi-pm10-badge" hidden></span>
+        </div>
+        <span class="kpi-meta" id="kpi-pm10-meta">—</span>
+      </article>
+
+      <article class="kpi-card">
+        <span class="kpi-label">PM2.5 (ARPAV / Civico)</span>
+        <div class="kpi-value-row">
+          <strong class="kpi-value" id="kpi-pm25-val">—</strong>
+          <span class="kpi-badge" id="kpi-pm25-badge" hidden></span>
+        </div>
+        <span class="kpi-meta" id="kpi-pm25-meta">—</span>
+      </article>
+
+      <article class="kpi-card">
+        <span class="kpi-label">Previsione PM10 (SPIAIR)</span>
+        <div class="kpi-value-row">
+          <strong class="kpi-value" id="kpi-fc-val">—</strong>
+        </div>
+        <span class="kpi-meta" id="kpi-fc-meta">—</span>
+      </article>
+
+      <article class="kpi-card">
+        <span class="kpi-label">Giorni PM10 &gt; 50 µg/m³</span>
+        <div class="kpi-value-row">
+          <strong class="kpi-value" id="kpi-exc-val">—</strong>
+        </div>
+        <span class="kpi-meta" id="kpi-exc-meta">Nel periodo selezionato</span>
+      </article>
+    </section>
+
+    <section class="chart-card">
+      <div class="chart-header">
+        <div>
+          <h2>PM10 giornaliero: previsioni SPIAIR vs rilevazioni</h2>
+          <p class="chart-desc">
+            Fascia arancione = intervallo previsto (min–max); linea tratteggiata rossa = limite giornaliero UE (50 µg/m³).
+          </p>
+        </div>
+      </div>
+      <div id="chart-pm10-daily" class="chart-box" aria-label="Grafico PM10 giornaliero"></div>
+    </section>
+
+    <div class="two-col" id="secondary-charts">
+      <section class="chart-card" id="card-hourly">
+        <div class="chart-header">
+          <div>
+            <h2>Andamento orario ultime 48 ore (ARPAV)</h2>
+            <p class="chart-desc">
+              Utile per scegliere le fasce orarie migliori per pedalare. Il limite di 50 µg/m³ si applica alla media delle 24 ore.
+            </p>
+          </div>
+        </div>
+        <div id="chart-hourly" class="chart-box chart-box-sm" aria-label="Grafico orario ultime 48 ore"></div>
+      </section>
+
+      <section class="chart-card" id="card-pm25">
+        <div class="chart-header">
+          <div>
+            <h2>PM2.5 giornaliero (ARPAV vs Sensor.Community)</h2>
+            <p class="chart-desc">
+              Confronto tra centralina ufficiale (PM2.52) e sensore civico; soglia di riferimento 25 µg/m³.
+            </p>
+          </div>
+        </div>
+        <div id="chart-pm25-daily" class="chart-box chart-box-sm" aria-label="Grafico PM2.5 giornaliero"></div>
+      </section>
+    </div>
+
+    <section class="legend-card" aria-label="Informazioni sulle fonti">
+      <h3>Come leggere le tre fonti</h3>
+      <ul>
+        <li><strong>ARPAV (dati ufficiali):</strong> centralina di riferimento <em>TV Via Lancieri</em> (cod. 500000021); medie giornaliere calcolate sui dati orari ufficiali (PM10 e PM2.5, considerate valide con almeno 18 ore su 24).</li>
+        <li><strong>SPIAIR / CAMx (previsioni):</strong> modello previsionale ARPAV su griglia (~4 km) per oggi, domani e dopodomani; indica la fascia min–max prevista per il PM10 medio giornaliero.</li>
+        <li><strong>Sensor.Community / Luftdaten (sensori civici):</strong> centraline partecipative ottiche (a Treviso <em>SDS011 #53070</em> e a Castelfranco Veneto i sensori locali quando attivi); misurano PM10 e PM2.5 con criteri diversi rispetto agli strumenti ufficiali.</li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

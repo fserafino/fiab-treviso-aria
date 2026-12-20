@@ -1,0 +1,40 @@
+name: Aggiorna dati qualità aria
+
+on:
+  schedule:
+    # Ogni 6 ore (00:15, 06:15, 12:15, 18:15 UTC)
+    - cron: "15 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-data:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Fetch air quality data
+        run: python scripts/fetch_air_quality.py
+
+      - name: Commit and push updated JSON
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data/air_quality.json
+          if git diff --staged --quiet; then
+            echo "Nessun aggiornamento ai dati."
+          else
+            git commit -m "Aggiorna dati qualità dell'aria"
+            git push
+          fi

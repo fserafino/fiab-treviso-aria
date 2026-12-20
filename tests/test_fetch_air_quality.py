@@ -1,0 +1,235 @@
+"""Test unitari per scripts/fetch_air_quality.py (libreria standard unittest)."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+import urllib.error
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+import fetch_air_quality as faq  # noqa: E402
+
+
+SAMPLE_KML = """<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document id="20261220">
+    <Folder>
+      <Placemark>
+        <name>Concentrazione PM10:</name>
+        <description xmlns:kml="http://www.opengis.net/kml/2.2" xmlns="">tra 20 e 30 ug/m3</description>
+        <Polygon><outerBoundaryIs><LinearRing>
+          <coordinates>11.8968,45.6410 11.9499504912504,45.6757033101612 11.8968,45.6410</coordinates>
+        </LinearRing></outerBoundaryIs></Polygon>
+      </Placemark>
+      <Placemark>
+        <name>Concentrazione PM10:</name>
+        <description xmlns="">tra 30 e 40 ug/m3</description>
+        <Polygon><outerBoundaryIs><LinearRing>
+          <coordinates>11.9499504912504,45.6757033101612 11.9999,45.6900</coordinates>
+        </LinearRing></outerBoundaryIs></Polygon>
+      </Placemark>
+      <Placemark>
+        <name>Concentrazione PM10:</name>
+        <description xmlns="">tra 10 e 20 ug/m3</description>
+        <Polygon><outerBoundaryIs><LinearRing>
+          <coordinates>12.2063576330066,45.6687882510308 12.2084141484201,45.704735123971 12.25,45.70</coordinates>
+        </LinearRing></outerBoundaryIs></Polygon>
+      </Placemark>
+    </Folder>
+  </Document>
+</kml>
+"""
+
+EMPTY_KML = """<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document id="20261222">
+    <Folder><name>griglia_CAMx_4</name></Folder>
+  </Document>
+</kml>
+"""
+
+
+class TestFetchAirQuality(unittest.TestCase):
+    def test_parse_camx_description_variants(self) -> None:
+        self.assertEqual(faq.parse_camx_description("tra 20 e 30 ug/m3"), (20.0, 30.0))
+        self.assertEqual(faq.parse_camx_description("tra 0 e 3 ug/m3"), (0.0, 3.0))
+        self.assertEqual(faq.parse_camx_description("oltre 50 ug/m3"), (50.0, 50.0))
+        self.assertEqual(faq.parse_camx_description("< 10 µg/m3"), (0.0, 10.0))
+        self.assertIsNone(faq.parse_camx_description(""))
+
+    def test_parse_camx_kml_valid_and_empty(self) -> None:
+        parsed = faq.parse_camx_kml(SAMPLE_KML)
+        self.assertIn("2026-12-20", parsed)
+        self.assertEqual(parsed["2026-12-20"]["castelfranco"], {"min": 25.0, "max": 35.0})
+        self.assertEqual(parsed["2026-12-20"]["treviso"], {"min": 10.0, "max": 20.0})
+        self.assertEqual(faq.parse_camx_kml(EMPTY_KML), {})
+
+    def test_parse_arpav_rest_hourly(self) -> None:
+        payload = {
+            "success": True,
+            "data": [
+                {"DATA": "2026-12-19T23:00:00", "PARAMETRO": "PM102", "MEDIA": 40.0},
+                {"DATA": "2026-12-19T23:00:00", "PARAMETRO": "PM2.52", "MEDIA": 30.0},
+                {"DATA": "2026-12-19T22:00:00", "PARAMETRO": "PM102", "MEDIA": 20.0},
+                {"DATA": "2026-12-19T21:00:00", "PARAMETRO": "PM102", "MEDIA": None},
+                {"DATA": "2026-12-19T20:00:00", "PARAMETRO": "PM102", "MEDIA": -5},
+                {"DATA": "2026-12-20T05:00:00", "PARAMETRO": "PM102", "MEDIA": 0},
+                {"DATA": "2026-12-20T05:00:00", "PARAMETRO": "O3", "MEDIA": 44.0},
+            ],
+        }
+        daily, hourly = faq.parse_arpav_rest_hourly(payload)
+        self.assertEqual(
+            daily["2026-12-19"],
+            {"pm10": 30.0, "pm10_hours": 2, "pm25": 30.0, "pm25_hours": 1},
+        )
+        self.assertEqual(daily["2026-12-20"], {"pm10": 0.0, "pm10_hours": 1})
+        self.assertEqual(len(hourly), 3)
+        self.assertEqual(hourly[-1], {"timestamp": "2026-12-20T05:00:00", "pm10": 0.0})
+
+    def test_parse_sensor_community_box_and_csv(self) -> None:
+        box_items = [
+            {
+                "sensor": {"id": 90001, "sensor_type": {"name": "SDS011"}},
+                "sensordatavalues": [{"value_type": "P1"}, {"value_type": "P2"}],
+            },
+            {
+                "sensor": {"id": 90002, "sensor_type": {"name": "DHT22"}},
+                "sensordatavalues": [{"value_type": "temperature"}],
+            },
+        ]
+        self.assertEqual(
+            faq.parse_sensor_community_box(box_items),
+            [{"id": "90001", "type": "sds011"}],
+        )
+
+        csv_text = (
+            "sensor_id;sensor_type;location;lat;lon;timestamp;P1;durP1;ratioP1;P2;durP2;ratioP2\n"
+            "53070;SDS011;38954;45.66;12.22;2026-12-19T00:01:00;40.0;;;20.0;;\n"
+            "53070;SDS011;38954;45.66;12.22;2026-12-19T00:04:00;50.0;;;30.0;;\n"
+            "53070;SDS011;38954;45.66;12.22;2026-12-19T00:07:00;;;;;;\n"
+        )
+        self.assertEqual(
+            faq.parse_sensor_community_csv(csv_text),
+            {"samples": 2, "pm10": 45.0, "pm25": 25.0},
+        )
+        self.assertIsNone(faq.parse_sensor_community_csv("sensor_id;P1;P2\n"))
+
+    def test_aggregate_multi_sensor_results(self) -> None:
+        self.assertIsNone(faq.aggregate_sensor_community_results([]))
+        agg = faq.aggregate_sensor_community_results(
+            [
+                ("90001", {"samples": 100, "pm10": 30.0, "pm25": 20.0}),
+                ("90002", {"samples": 200, "pm10": 40.0, "pm25": 26.0}),
+            ]
+        )
+        self.assertEqual(
+            agg,
+            {
+                "samples": 300,
+                "active_sensors": 2,
+                "sensor_ids": ["90001", "90002"],
+                "pm10": 35.0,
+                "pm25": 23.0,
+            },
+        )
+
+    def test_merge_hourly_series_cap_and_dedup(self) -> None:
+        existing = [
+            {"timestamp": "2026-12-19T01:00:00", "pm10": 10},
+            {"timestamp": "2026-12-19T02:00:00", "pm10": 12},
+        ]
+        incoming = [
+            {"timestamp": "2026-12-19T02:00:00", "pm10": 15, "pm25": 9},
+            {"timestamp": "2026-12-19T03:00:00", "pm10": 18},
+        ]
+        merged = faq.merge_hourly_series(existing, incoming, max_items=2)
+        self.assertEqual(
+            merged,
+            [
+                {"timestamp": "2026-12-19T02:00:00", "pm10": 15, "pm25": 9},
+                {"timestamp": "2026-12-19T03:00:00", "pm10": 18},
+            ],
+        )
+
+    def test_update_all_intermittent_castelfranco_sensors(self) -> None:
+        arpav_payload = json.dumps(
+            {
+                "data": [
+                    {"DATA": "2026-12-19T12:00:00", "PARAMETRO": "PM102", "MEDIA": 32.5},
+                    {"DATA": "2026-12-19T12:00:00", "PARAMETRO": "PM2.52", "MEDIA": 21.0},
+                ]
+            }
+        )
+        sc_csv_tv = (
+            "sensor_id;sensor_type;location;lat;lon;timestamp;P1;durP1;ratioP1;P2;durP2;ratioP2\n"
+            "53070;SDS011;38954;45.66;12.22;2026-12-19T12:00:00;36.0;;;24.0;;\n"
+        )
+        sc_csv_cf1 = (
+            "sensor_id;sensor_type;location;lat;lon;timestamp;P1;durP1;ratioP1;P2;durP2;ratioP2\n"
+            "91111;SDS011;99991;45.67;11.92;2026-12-19T12:00:00;28.0;;;18.0;;\n"
+        )
+        cf_box = json.dumps(
+            [
+                {
+                    "sensor": {"id": 91111, "sensor_type": {"name": "SDS011"}},
+                    "sensordatavalues": [{"value_type": "P1"}, {"value_type": "P2"}],
+                },
+                {
+                    "sensor": {"id": 92222, "sensor_type": {"name": "SDS011"}},
+                    "sensordatavalues": [{"value_type": "P1"}, {"value_type": "P2"}],
+                },
+            ]
+        )
+
+        def fake_fetch(url: str, timeout: int = 25) -> str:
+            if "CAMx_4_PM10avrg_24" in url:
+                return SAMPLE_KML
+            if "CAMx_4_PM10avrg_48" in url:
+                raise RuntimeError("Timeout simulato")
+            if "CAMx_4_PM10avrg_72" in url:
+                return EMPTY_KML
+            if "aria_valori_orari" in url:
+                return arpav_payload
+            if "filter/box=45.64,11.88" in url:
+                return cf_box
+            if "filter/box=" in url:
+                return "[]"
+            if "2026-12-19_sds011_sensor_53070.csv" in url:
+                return sc_csv_tv
+            if "2026-12-19_sds011_sensor_91111.csv" in url:
+                return sc_csv_cf1
+            # 92222 è spento -> 404 gestito senza errori
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+        fixed_now = datetime(2026, 12, 20, 8, 0, tzinfo=timezone(timedelta(hours=1)))
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "air_quality.json"
+            with mock.patch.object(faq, "fetch_text", side_effect=fake_fetch):
+                ds1 = faq.update_all(out_path, now=fixed_now)
+                ds2 = faq.update_all(out_path, now=fixed_now)
+
+            self.assertEqual(ds1["cities"]["treviso"]["daily"], ds2["cities"]["treviso"]["daily"])
+            self.assertEqual(
+                [s["id"] for s in ds1["cities"]["castelfranco"]["known_sensors"]],
+                ["91111", "92222"],
+            )
+            self.assertEqual(
+                ds1["cities"]["castelfranco"]["daily"]["2026-12-19"]["sensor_community"],
+                {
+                    "samples": 1,
+                    "active_sensors": 1,
+                    "sensor_ids": ["91111"],
+                    "pm10": 28.0,
+                    "pm25": 18.0,
+                },
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
