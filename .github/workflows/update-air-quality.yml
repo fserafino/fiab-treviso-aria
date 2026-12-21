@@ -27,6 +27,8 @@ jobs:
 
       - name: Fetch air quality data
         id: fetch
+        env:
+          ARPAV_BRIDGE_URL: ${{ secrets.ARPAV_BRIDGE_URL || vars.ARPAV_BRIDGE_URL }}
         run: python scripts/fetch_air_quality.py --fail-on-arpav-error
 
       - name: Commit and push updated JSON

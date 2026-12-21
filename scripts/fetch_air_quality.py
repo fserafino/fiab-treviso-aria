@@ -13,6 +13,7 @@ Salva in modo incrementale e idempotente su docs/data/air_quality.json.
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
 import gzip
 import json
@@ -30,6 +31,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 try:
     from zoneinfo import ZoneInfo
@@ -82,9 +84,53 @@ def rome_now() -> datetime:
     return datetime.now(ROME_TZ)
 
 
-DEFAULT_TIMEOUTS = (30, 45, 60)
-DEFAULT_RETRY_DELAYS = (5, 12)
+DEFAULT_TIMEOUTS = (10, 15)
+DEFAULT_RETRY_DELAYS = (2,)
 RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
+
+
+def _append_query_param(url: str, key: str, value: str) -> str:
+    """Aggiunge o aggiorna un parametro query su un URL."""
+    parts = urlparse(url)
+    params = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != key]
+    params.append((key, value))
+    return urlunparse(parts._replace(query=urlencode(params)))
+
+
+def _decode_bridge_entry(entry: Any, expect_json: bool = False) -> Any:
+    """Estrae i dati da una voce del payload restituito dal ponte Apps Script."""
+    if not isinstance(entry, dict) or not entry.get("ok"):
+        err = entry.get("error") if isinstance(entry, dict) else "voce mancante"
+        raise RuntimeError(f"Errore bridge ARPAV: {err}")
+    data = entry.get("data")
+    if entry.get("encoding") == "gzip_base64":
+        if not isinstance(data, str):
+            raise RuntimeError("Payload gzip_base64 non valido")
+        text = gzip.decompress(base64.b64decode(data)).decode("utf-8", errors="replace")
+        return json.loads(text) if expect_json else text
+    if expect_json and isinstance(data, str):
+        return json.loads(data)
+    return data
+
+
+def _redact_url(url: str) -> str:
+    """Nasconde i parametri query (es. token segreti) nei log."""
+    parts = urlparse(url)
+    if parts.query:
+        return urlunparse(parts._replace(query="..."))
+    return url
+
+
+def fetch_bridge_payload(bridge_url: str) -> dict[str, Any]:
+    """Interroga il ponte Google Apps Script (modalità compatta gzip_base64)."""
+    url = _append_query_param(bridge_url, "compact", "1")
+    raw = fetch_text(url, timeouts=(25, 40), retry_delays=(3,))
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise RuntimeError("Risposta JSON del ponte non valida")
+    if payload.get("ok") is False:
+        raise RuntimeError(str(payload.get("error") or "Errore bridge non autorizzato"))
+    return payload
 
 
 def _decode_response_bytes(raw_bytes: bytes, content_encoding: str = "") -> str:
@@ -133,7 +179,7 @@ def fetch_text(
                 "Tentativo %d/%d fallito per %s (HTTP %d dopo %.1fs)",
                 idx + 1,
                 total_attempts,
-                url,
+                _redact_url(url),
                 exc.code,
                 elapsed,
             )
@@ -146,7 +192,7 @@ def fetch_text(
                 "Tentativo %d/%d fallito per %s dopo %.1fs: %s",
                 idx + 1,
                 total_attempts,
-                url,
+                _redact_url(url),
                 elapsed,
                 exc,
             )
@@ -509,20 +555,40 @@ def write_github_step_summary(rows: list[tuple[str, str, str]], updated_at: str 
 
 
 def update_all_with_status(
-    output_path: Path, now: datetime | None = None
+    output_path: Path,
+    now: datetime | None = None,
+    arpav_bridge_url: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Esegue la raccolta da tutte le fonti, aggiorna il JSON e restituisce lo stato."""
     current_time = now or rome_now()
     dataset = load_dataset(output_path)
     summary_rows: list[tuple[str, str, str]] = []
 
+    bridge_url = (
+        arpav_bridge_url
+        if arpav_bridge_url is not None
+        else os.environ.get("ARPAV_BRIDGE_URL", "")
+    ).strip()
+    bridge_payload: dict[str, Any] | None = None
+    if bridge_url:
+        try:
+            bridge_payload = fetch_bridge_payload(bridge_url)
+            LOGGER.info("Bridge Apps Script ARPAV interrogato con successo (%s)", bridge_payload.get("fetched_at"))
+        except Exception as exc:
+            LOGGER.warning("Errore interrogazione bridge Apps Script (provo diretto): %s", exc)
+            summary_rows.append(("Bridge Apps Script", "ERRORE", str(exc)))
+
     # 1. Previsioni ARPAV CAMx (24, 48, 72h)
     camx_ok = 0
     camx_errors: list[str] = []
-    for url in CAMX_KML_URLS:
+    camx_bridge = bridge_payload.get("camx", {}) if isinstance(bridge_payload, dict) else {}
+    for horizon, url in zip(("24", "48", "72"), CAMX_KML_URLS):
         name = url.rsplit("/", 1)[-1]
         try:
-            kml_text = fetch_text(url)
+            if horizon in camx_bridge:
+                kml_text = _decode_bridge_entry(camx_bridge[horizon], expect_json=False)
+            else:
+                kml_text = fetch_text(url)
             forecasts = parse_camx_kml(kml_text)
             for date_iso, city_forecasts in forecasts.items():
                 for city_key, fc_vals in city_forecasts.items():
@@ -546,8 +612,11 @@ def update_all_with_status(
     arpav_ok = False
     arpav_error: str | None = None
     try:
-        raw_json = fetch_text(ARPAV_REST_URL)
-        payload = json.loads(raw_json)
+        if isinstance(bridge_payload, dict) and "arpav_rest" in bridge_payload:
+            payload = _decode_bridge_entry(bridge_payload["arpav_rest"], expect_json=True)
+        else:
+            raw_json = fetch_text(ARPAV_REST_URL)
+            payload = json.loads(raw_json)
         daily_map, hourly_list = parse_arpav_rest_hourly(payload)
         tv_city = dataset["cities"]["treviso"]
         for date_iso, arpav_vals in daily_map.items():
@@ -681,9 +750,17 @@ def update_all_with_status(
     return dataset, status
 
 
-def update_all(output_path: Path, now: datetime | None = None) -> dict[str, Any]:
+def update_all(
+    output_path: Path,
+    now: datetime | None = None,
+    arpav_bridge_url: str | None = None,
+) -> dict[str, Any]:
     """Esegue la raccolta da tutte le fonti e aggiorna il file JSON."""
-    dataset, _ = update_all_with_status(output_path, now=now)
+    dataset, _ = update_all_with_status(
+        output_path,
+        now=now,
+        arpav_bridge_url=arpav_bridge_url,
+    )
     return dataset
 
 
@@ -700,12 +777,20 @@ def main() -> None:
         help="Percorso file JSON di destinazione",
     )
     parser.add_argument(
+        "--arpav-bridge-url",
+        default=None,
+        help="URL Web App Google Apps Script da usare come ponte per ARPAV REST e CAMx",
+    )
+    parser.add_argument(
         "--fail-on-arpav-error",
         action="store_true",
         help="Esce con codice 1 se la fonte ARPAV REST fallisce (dopo aver salvato le altre fonti)",
     )
     args = parser.parse_args()
-    dataset, status = update_all_with_status(args.output)
+    dataset, status = update_all_with_status(
+        args.output,
+        arpav_bridge_url=args.arpav_bridge_url,
+    )
     write_github_step_summary(status["summary_rows"], dataset["meta"].get("updated_at"))
     if args.fail_on_arpav_error and not status["arpav_ok"]:
         LOGGER.error("Esecuzione fallita: ARPAV REST non disponibile (%s)", status["arpav_error"])

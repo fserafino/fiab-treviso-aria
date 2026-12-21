@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import gzip
 import json
 import sys
@@ -305,6 +306,77 @@ class TestFetchAirQuality(unittest.TestCase):
                 ds["cities"]["treviso"]["daily"]["2026-12-20"]["forecast"],
                 {"min": 10.0, "max": 20.0},
             )
+
+    def test_update_all_with_google_apps_script_bridge(self) -> None:
+        arpav_obj = {
+            "data": [
+                {"DATA": "2026-12-21T10:00:00", "PARAMETRO": "PM102", "MEDIA": 11.0},
+                {"DATA": "2026-12-21T00:00:00", "PARAMETRO": "PM2.52", "MEDIA": 10.3},
+            ]
+        }
+        bridge_payload = {
+            "fetched_at": "2026-12-21T11:40:00Z",
+            "arpav_rest": {
+                "ok": True,
+                "encoding": "gzip_base64",
+                "data": base64.b64encode(
+                    gzip.compress(json.dumps(arpav_obj).encode("utf-8"))
+                ).decode("ascii"),
+            },
+            "camx": {
+                "24": {
+                    "ok": True,
+                    "encoding": "gzip_base64",
+                    "data": base64.b64encode(
+                        gzip.compress(SAMPLE_KML.encode("utf-8"))
+                    ).decode("ascii"),
+                },
+                "48": {"ok": True, "data": EMPTY_KML},
+                "72": {"ok": False, "error": "HTTP 503"},
+            },
+        }
+
+        def fake_fetch(url: str, **kwargs: object) -> str:
+            if "script.google.com" in url:
+                self.assertIn("token=secret123", url)
+                self.assertIn("compact=1", url)
+                return json.dumps(bridge_payload)
+            if "filter/box=" in url:
+                return "[]"
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+        fixed_now = datetime(2026, 12, 21, 12, 0, tzinfo=timezone(timedelta(hours=1)))
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "air_quality.json"
+            with mock.patch.object(faq, "fetch_text", side_effect=fake_fetch):
+                ds, status = faq.update_all_with_status(
+                    out_path,
+                    now=fixed_now,
+                    arpav_bridge_url="https://script.google.com/macros/s/demo/exec?token=secret123",
+                )
+
+            self.assertTrue(status["arpav_ok"])
+            self.assertEqual(
+                ds["cities"]["treviso"]["daily"]["2026-12-21"]["arpav"],
+                {"pm10": 11.0, "pm10_hours": 1, "pm25": 10.3, "pm25_hours": 1},
+            )
+            self.assertEqual(
+                ds["cities"]["treviso"]["daily"]["2026-12-20"]["forecast"],
+                {"min": 10.0, "max": 20.0},
+            )
+            self.assertEqual(
+                ds["cities"]["treviso"]["hourly"][-1],
+                {"timestamp": "2026-12-21T10:00:00", "pm10": 11.0},
+            )
+
+    def test_fetch_bridge_payload_rejects_unauthorized(self) -> None:
+        with mock.patch.object(
+            faq,
+            "fetch_text",
+            return_value='{"ok": false, "error": "Unauthorized"}',
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Unauthorized"):
+                faq.fetch_bridge_payload("https://script.google.com/macros/s/demo/exec")
 
 
 if __name__ == "__main__":

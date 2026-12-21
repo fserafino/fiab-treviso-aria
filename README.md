@@ -13,6 +13,7 @@ Cruscotto web statico e pipeline automatica (100% gratuiti su GitHub Pages + Git
 ## Struttura del progetto
 
 - `scripts/fetch_air_quality.py` — Script Python (solo libreria standard) che scarica le 3 fonti, aggrega i dati orari ARPAV in medie giornaliere (`>= 18/24` ore per giorno valido), conserva le ultime 72 ore e aggiorna `docs/data/air_quality.json`.
+- `bridge/google_apps_script.gs` — Mini ponte Google Apps Script (`doGet`) per recuperare ARPAV REST e CAMx KML dai server Google evitando i timeout dai runner Azure di GitHub Actions.
 - `tests/test_fetch_air_quality.py` — Test unitari `unittest`.
 - `docs/` — Cruscotto statico (`index.html`, `styles.css`, `app.js`, `data/air_quality.json`) pronto per GitHub Pages.
 - `.github/workflows/update-air-quality.yml` — Workflow schedulato **ogni 6 ore** per aggiornare automaticamente i dati.
@@ -39,7 +40,14 @@ Cruscotto web statico e pipeline automatica (100% gratuiti su GitHub Pages + Git
 4. **Abilita il salvataggio automatico da GitHub Actions:**
    - Vai su **Settings → Actions → General → Workflow permissions**.
    - Seleziona **Read and write permissions** e salva.
-   - Vai nella scheda **Actions → Aggiorna dati qualità aria → Run workflow** per eseguire subito il primo aggiornamento.
+5. **Configura il ponte Google Apps Script per ARPAV (necessario se i runner GitHub vanno in timeout verso ARPAV):**
+   - Apri [script.google.com](https://script.google.com) → **Nuovo progetto** e incolla il contenuto di `bridge/google_apps_script.gs`, poi salva.
+   - Seleziona in alto la funzione **`setupToken`** e clicca **Esegui**: genera automaticamente `BRIDGE_TOKEN` nelle *Proprietà script* e lo stampa nel log (copialo).
+   - Seleziona in alto la funzione **`testBridge`** e clicca **Esegui** per autorizzare l'accesso HTTP esterno (verifica nel log che `arpav_rest ok=true` e `camx 24 ok=true`).
+   - Clicca **Distribuisci → Nuova distribuzione → Tipo: App web** (`Esegui come: Me`, `Chi può accedere: Chiunque`) e copia l'URL finale `.../exec`.
+   - Su GitHub vai su **Settings → Secrets and variables → Actions → New repository secret** (usa **Secrets**, non Variables), nome **`ARPAV_BRIDGE_URL`**, valore:
+     `https://script.google.com/macros/s/<ID>/exec?token=<IL_TUO_BRIDGE_TOKEN>`
+   - Vai nella scheda **Actions → Aggiorna dati qualità aria → Run workflow** per eseguire il primo aggiornamento completo.
 
 ---
 
