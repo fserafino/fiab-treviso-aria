@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updated_at": "2026-12-21T11:50:39+01:00",
+    "updated_at": "2026-12-21T12:29:33+01:00",
     "thresholds": {
       "pm10": 50,
       "pm25": 25
@@ -148,6 +148,15 @@
             "pm10_hours": 22,
             "pm25": 14.7,
             "pm25_hours": 1
+          },
+          "sensor_community": {
+            "samples": 561,
+            "active_sensors": 1,
+            "sensor_ids": [
+              "53070"
+            ],
+            "pm10": 17.61,
+            "pm25": 10.6
           }
         },
         "2026-12-21": {
