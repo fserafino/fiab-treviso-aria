@@ -14,12 +14,18 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gzip
 import json
 import logging
+import os
 import re
+import socket
+import sys
+import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+import zlib
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -76,14 +82,81 @@ def rome_now() -> datetime:
     return datetime.now(ROME_TZ)
 
 
-def fetch_text(url: str, timeout: int = 25) -> str:
-    """Scarica il contenuto testuale UTF-8 di un URL."""
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "FIAB-Aria-Dashboard/1.0 (+https://github.com)"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+DEFAULT_TIMEOUTS = (30, 45, 60)
+DEFAULT_RETRY_DELAYS = (5, 12)
+RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
+
+
+def _decode_response_bytes(raw_bytes: bytes, content_encoding: str = "") -> str:
+    """Decodifica il corpo HTTP gestendo gzip, deflate e UTF-8."""
+    encoding = content_encoding.lower()
+    if "gzip" in encoding or raw_bytes[:2] == b"\x1f\x8b":
+        raw_bytes = gzip.decompress(raw_bytes)
+    elif "deflate" in encoding:
+        raw_bytes = zlib.decompress(raw_bytes)
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
+def fetch_text(
+    url: str,
+    timeout: int | None = None,
+    timeouts: tuple[int, ...] = DEFAULT_TIMEOUTS,
+    retry_delays: tuple[int, ...] = DEFAULT_RETRY_DELAYS,
+) -> str:
+    """Scarica il contenuto testuale UTF-8 di un URL con retry e supporto gzip."""
+    effective_timeouts = (timeout,) if timeout is not None else timeouts
+    headers = {
+        "User-Agent": "FIAB-Aria-Dashboard/1.0 (+https://github.com)",
+        "Accept": "application/json, application/xml, text/csv, */*",
+        "Accept-Encoding": "gzip, deflate",
+        "Accept-Language": "it-IT,it;q=0.9,en;q=0.8",
+        "Connection": "close",
+    }
+
+    last_exc: Exception | None = None
+    total_attempts = len(effective_timeouts)
+
+    for idx, cur_timeout in enumerate(effective_timeouts):
+        started = time.monotonic()
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=cur_timeout) as resp:
+                raw_bytes = resp.read()
+                content_encoding = resp.headers.get("Content-Encoding", "") if resp.headers else ""
+                return _decode_response_bytes(raw_bytes, content_encoding)
+        except urllib.error.HTTPError as exc:
+            elapsed = time.monotonic() - started
+            last_exc = exc
+            if exc.code not in RETRYABLE_HTTP_CODES or idx == total_attempts - 1:
+                raise
+            LOGGER.warning(
+                "Tentativo %d/%d fallito per %s (HTTP %d dopo %.1fs)",
+                idx + 1,
+                total_attempts,
+                url,
+                exc.code,
+                elapsed,
+            )
+        except (TimeoutError, socket.timeout, urllib.error.URLError, OSError) as exc:
+            elapsed = time.monotonic() - started
+            last_exc = exc
+            if idx == total_attempts - 1:
+                raise
+            LOGGER.warning(
+                "Tentativo %d/%d fallito per %s dopo %.1fs: %s",
+                idx + 1,
+                total_attempts,
+                url,
+                elapsed,
+                exc,
+            )
+
+        delay = retry_delays[min(idx, len(retry_delays) - 1)] if retry_delays else 0
+        if delay > 0:
+            time.sleep(delay)
+
+    assert last_exc is not None  # pragma: no cover
+    raise last_exc
 
 
 def _normalize_sensor_list(sensors: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -414,13 +487,40 @@ def sort_daily_dict(daily: dict[str, Any]) -> dict[str, Any]:
     return {k: daily[k] for k in sorted(daily)}
 
 
-def update_all(output_path: Path, now: datetime | None = None) -> dict[str, Any]:
-    """Esegue la raccolta da tutte le fonti e aggiorna il file JSON."""
+def write_github_step_summary(rows: list[tuple[str, str, str]], updated_at: str | None) -> None:
+    """Scrive una tabella di stato leggibile in GitHub Actions Step Summary."""
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    lines = [
+        "### Stato raccolta dati qualità aria",
+        "",
+        f"Ultimo tentativo: `{updated_at or '—'}`",
+        "",
+        "| Fonte | Esito | Dettaglio |",
+        "| :--- | :--- | :--- |",
+    ]
+    for source, state_label, detail in rows:
+        safe_detail = detail.replace("|", "/").replace("\n", " ")
+        lines.append(f"| {source} | {state_label} | {safe_detail} |")
+    lines.append("")
+    with Path(summary_path).open("a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+
+
+def update_all_with_status(
+    output_path: Path, now: datetime | None = None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Esegue la raccolta da tutte le fonti, aggiorna il JSON e restituisce lo stato."""
     current_time = now or rome_now()
     dataset = load_dataset(output_path)
+    summary_rows: list[tuple[str, str, str]] = []
 
     # 1. Previsioni ARPAV CAMx (24, 48, 72h)
+    camx_ok = 0
+    camx_errors: list[str] = []
     for url in CAMX_KML_URLS:
+        name = url.rsplit("/", 1)[-1]
         try:
             kml_text = fetch_text(url)
             forecasts = parse_camx_kml(kml_text)
@@ -428,11 +528,23 @@ def update_all(output_path: Path, now: datetime | None = None) -> dict[str, Any]
                 for city_key, fc_vals in city_forecasts.items():
                     day_slot = dataset["cities"][city_key]["daily"].setdefault(date_iso, {})
                     day_slot["forecast"] = fc_vals
-            LOGGER.info("CAMx %s: elaborate %d date", url.rsplit("/", 1)[-1], len(forecasts))
+            camx_ok += 1
+            LOGGER.info("CAMx %s: elaborate %d date", name, len(forecasts))
         except Exception as exc:
+            camx_errors.append(f"{name}: {exc}")
             LOGGER.warning("Errore CAMx %s: %s", url, exc)
+    summary_rows.append(
+        (
+            "ARPAV CAMx KML",
+            "OK" if not camx_errors else ("Parziale" if camx_ok > 0 else "Errore"),
+            f"{camx_ok}/{len(CAMX_KML_URLS)} file elaborati"
+            + (f" ({'; '.join(camx_errors)})" if camx_errors else ""),
+        )
+    )
 
     # 2. Centralina ufficiale ARPAV REST v1 (Treviso 500000021)
+    arpav_ok = False
+    arpav_error: str | None = None
     try:
         raw_json = fetch_text(ARPAV_REST_URL)
         payload = json.loads(raw_json)
@@ -442,13 +554,24 @@ def update_all(output_path: Path, now: datetime | None = None) -> dict[str, Any]
             day_slot = tv_city["daily"].setdefault(date_iso, {})
             day_slot["arpav"] = arpav_vals
         tv_city["hourly"] = merge_hourly_series(tv_city["hourly"], hourly_list)
+        arpav_ok = len(hourly_list) > 0
+        latest_ts = hourly_list[-1]["timestamp"] if hourly_list else "nessuno"
+        summary_rows.append(
+            (
+                "ARPAV REST (Treviso)",
+                "OK" if arpav_ok else "Vuoto",
+                f"{len(daily_map)} giorni, {len(hourly_list)} ore (ultima: {latest_ts})",
+            )
+        )
         LOGGER.info(
             "ARPAV REST: aggiornati %d giorni e %d record orari",
             len(daily_map),
             len(hourly_list),
         )
     except Exception as exc:
-        LOGGER.warning("Errore ARPAV REST: %s", exc)
+        arpav_error = str(exc)
+        summary_rows.append(("ARPAV REST (Treviso)", "ERRORE", arpav_error))
+        LOGGER.error("Errore ARPAV REST: %s", exc)
 
     # 3. Sensor.Community: auto-discovery su bbox + archivi CSV tolleranti a sensori offline
     for city_key, cfg in SENSOR_COMMUNITY_CONFIG.items():
@@ -478,9 +601,11 @@ def update_all(output_path: Path, now: datetime | None = None) -> dict[str, Any]
         sensors = city_obj.get("known_sensors", [])
         if not sensors:
             LOGGER.info("Sensor.Community %s: nessun sensore noto o attivo al momento", city_key)
+            summary_rows.append((f"Sensor.Community ({city_key})", "Nessun sensore", "0 sensori attivi/noti"))
             continue
 
         city_daily = city_obj["daily"]
+        updated_days = 0
         for days_ago in (1, 2, 3):
             target_date = (current_time - timedelta(days=days_ago)).strftime("%Y-%m-%d")
             per_sensor: list[tuple[str, dict[str, Any]]] = []
@@ -525,7 +650,16 @@ def update_all(output_path: Path, now: datetime | None = None) -> dict[str, Any]
             aggregated = aggregate_sensor_community_results(per_sensor)
             if aggregated is not None:
                 city_daily.setdefault(target_date, {})["sensor_community"] = aggregated
+                updated_days += 1
                 LOGGER.info("Sensor.Community %s %s: %s", city_key, target_date, aggregated)
+
+        summary_rows.append(
+            (
+                f"Sensor.Community ({city_key})",
+                "OK",
+                f"{len(sensors)} sensori noti, {updated_days} giorni aggiornati",
+            )
+        )
 
     for city_key in ("treviso", "castelfranco"):
         dataset["cities"][city_key]["daily"] = sort_daily_dict(
@@ -539,6 +673,17 @@ def update_all(output_path: Path, now: datetime | None = None) -> dict[str, Any]
         json.dump(dataset, fh, ensure_ascii=False, indent=2)
         fh.write("\n")
 
+    status = {
+        "arpav_ok": arpav_ok,
+        "arpav_error": arpav_error,
+        "summary_rows": summary_rows,
+    }
+    return dataset, status
+
+
+def update_all(output_path: Path, now: datetime | None = None) -> dict[str, Any]:
+    """Esegue la raccolta da tutte le fonti e aggiorna il file JSON."""
+    dataset, _ = update_all_with_status(output_path, now=now)
     return dataset
 
 
@@ -554,8 +699,17 @@ def main() -> None:
         default=DEFAULT_OUTPUT_PATH,
         help="Percorso file JSON di destinazione",
     )
+    parser.add_argument(
+        "--fail-on-arpav-error",
+        action="store_true",
+        help="Esce con codice 1 se la fonte ARPAV REST fallisce (dopo aver salvato le altre fonti)",
+    )
     args = parser.parse_args()
-    update_all(args.output)
+    dataset, status = update_all_with_status(args.output)
+    write_github_step_summary(status["summary_rows"], dataset["meta"].get("updated_at"))
+    if args.fail_on_arpav_error and not status["arpav_ok"]:
+        LOGGER.error("Esecuzione fallita: ARPAV REST non disponibile (%s)", status["arpav_error"])
+        sys.exit(1)
 
 
 if __name__ == "__main__":

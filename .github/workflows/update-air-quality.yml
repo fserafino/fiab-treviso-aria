@@ -22,12 +22,15 @@ jobs:
           python-version: "3.12"
 
       - name: Run unit tests
+        id: tests
         run: python -m unittest discover -s tests -v
 
       - name: Fetch air quality data
-        run: python scripts/fetch_air_quality.py
+        id: fetch
+        run: python scripts/fetch_air_quality.py --fail-on-arpav-error
 
       - name: Commit and push updated JSON
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

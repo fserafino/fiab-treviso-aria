@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import sys
 import tempfile
@@ -228,6 +229,81 @@ class TestFetchAirQuality(unittest.TestCase):
                     "pm10": 28.0,
                     "pm25": 18.0,
                 },
+            )
+
+    def test_fetch_text_retries_timeout_and_decodes_gzip(self) -> None:
+        compressed = gzip.compress(b'{"ok":true}')
+
+        class FakeResp:
+            def __init__(self, payload: bytes, encoding: str = "") -> None:
+                self._payload = payload
+                self.headers = {"Content-Encoding": encoding} if encoding else {}
+
+            def read(self) -> bytes:
+                return self._payload
+
+            def __enter__(self) -> "FakeResp":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        calls = {"count": 0}
+
+        def fake_urlopen(req: object, timeout: int = 30) -> FakeResp:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise TimeoutError("timed out")
+            return FakeResp(compressed, encoding="gzip")
+
+        with (
+            mock.patch.object(faq.urllib.request, "urlopen", side_effect=fake_urlopen),
+            mock.patch.object(faq.time, "sleep") as sleep_mock,
+        ):
+            res = faq.fetch_text("https://example.org/test", timeouts=(10, 20), retry_delays=(1,))
+
+        self.assertEqual(res, '{"ok":true}')
+        self.assertEqual(calls["count"], 2)
+        sleep_mock.assert_called_once_with(1)
+
+    def test_fetch_text_does_not_retry_404(self) -> None:
+        calls = {"count": 0}
+
+        def fake_urlopen(req: object, timeout: int = 30) -> object:
+            calls["count"] += 1
+            raise urllib.error.HTTPError("https://example.org/404", 404, "Not Found", {}, None)
+
+        with (
+            mock.patch.object(faq.urllib.request, "urlopen", side_effect=fake_urlopen),
+            mock.patch.object(faq.time, "sleep") as sleep_mock,
+        ):
+            with self.assertRaises(urllib.error.HTTPError):
+                faq.fetch_text("https://example.org/404", timeouts=(10, 20), retry_delays=(1,))
+
+        self.assertEqual(calls["count"], 1)
+        sleep_mock.assert_not_called()
+
+    def test_update_all_with_status_reports_arpav_failure(self) -> None:
+        def fake_fetch(url: str, timeout: int = 25) -> str:
+            if "CAMx_4_PM10avrg_24" in url:
+                return SAMPLE_KML
+            if "aria_valori_orari" in url:
+                raise TimeoutError("timed out")
+            if "filter/box=" in url:
+                return "[]"
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+        fixed_now = datetime(2026, 12, 21, 12, 0, tzinfo=timezone(timedelta(hours=1)))
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "air_quality.json"
+            with mock.patch.object(faq, "fetch_text", side_effect=fake_fetch):
+                ds, status = faq.update_all_with_status(out_path, now=fixed_now)
+
+            self.assertFalse(status["arpav_ok"])
+            self.assertIn("timed out", status["arpav_error"])
+            self.assertEqual(
+                ds["cities"]["treviso"]["daily"]["2026-12-20"]["forecast"],
+                {"min": 10.0, "max": 20.0},
             )
 
 
