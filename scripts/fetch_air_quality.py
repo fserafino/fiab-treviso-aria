@@ -3,11 +3,11 @@
 
 Aggrega tre fonti:
 1. Centralina ufficiale ARPAV REST v1 (dati orari PM102 e PM2.52 -> medie giornaliere + serie oraria).
-2. Previsioni ARPAV / SPIAIR CAMx KML (24/48/72h PM10 min-max).
+2. Previsioni ARPAV / SPIAIR CAMx KML (24/48/72h PM10 min-max, matching geometrico point-in-polygon).
 3. Sensori civici Sensor.Community / Luftdaten (archivio CSV giornaliero PM10 e PM2.5,
    con supporto multi-sensore, auto-discovery su bounding box e tolleranza a sensori intermittenti).
 
-Salva in modo incrementale e idempotente su docs/data/air_quality.json.
+Salva in modo incrementale, atomico e idempotente su docs/data/air_quality.json.
 """
 
 from __future__ import annotations
@@ -22,12 +22,14 @@ import os
 import re
 import socket
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zlib
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -43,24 +45,11 @@ except Exception:  # pragma: no cover - fallback se tzdata non presente
 LOGGER = logging.getLogger("fetch_air_quality")
 
 ARPAV_REST_URL = "https://api.arpa.veneto.it/REST/v1/aria_valori_orari?codseqst=500000021"
-CAMX_KML_URLS = [
-    "https://www.arpa.veneto.it/api/risorse/data-aria/Forecast/CAMx_4_PM10avrg_24.kml",
-    "https://www.arpa.veneto.it/api/risorse/data-aria/Forecast/CAMx_4_PM10avrg_48.kml",
-    "https://www.arpa.veneto.it/api/risorse/data-aria/Forecast/CAMx_4_PM10avrg_72.kml",
-]
-
-SENSOR_COMMUNITY_CONFIG: dict[str, dict[str, Any]] = {
-    "treviso": {
-        "seed_sensors": [{"id": "53070", "type": "sds011"}],
-        "bbox": (45.63, 12.19, 45.70, 12.28),
-    },
-    "castelfranco": {
-        # Eventuali ID noti possono essere aggiunti qui (es. {"id": "12345", "type": "sds011"});
-        # l'auto-discovery via bbox individua comunque i sensori PM appena risultano attivi.
-        "seed_sensors": [],
-        "bbox": (45.64, 11.88, 45.71, 11.99),
-    },
-}
+CAMX_KML_URLS = (
+    ("24", "https://www.arpa.veneto.it/api/risorse/data-aria/Forecast/CAMx_4_PM10avrg_24.kml"),
+    ("48", "https://www.arpa.veneto.it/api/risorse/data-aria/Forecast/CAMx_4_PM10avrg_48.kml"),
+    ("72", "https://www.arpa.veneto.it/api/risorse/data-aria/Forecast/CAMx_4_PM10avrg_72.kml"),
+)
 
 SENSOR_COMMUNITY_BOX_TEMPLATE = (
     "https://data.sensor.community/airrohr/v1/filter/box={lat_min},{lon_min},{lat_max},{lon_max}"
@@ -69,24 +58,58 @@ SENSOR_COMMUNITY_ARCHIVE_TEMPLATE = (
     "https://archive.sensor.community/{date}/{date}_{sensor_type}_sensor_{sensor_id}.csv"
 )
 
-CASTELFRANCO_COORDS_MARKER = "11.9499504912504,45.6757033101612"
-TREVISO_COORDS_MARKER = (
-    "12.2063576330066,45.6687882510308 12.2084141484201,45.704735123971"
+
+@dataclass(frozen=True)
+class CityConfig:
+    """Configurazione di una città monitorata."""
+
+    key: str
+    name: str
+    camx_point: tuple[float, float]  # (lat, lon)
+    arpav_station_id: str | None = None
+    arpav_station_label: str | None = None
+    arpav_rest_url: str | None = None
+    sensor_community_bbox: tuple[float, float, float, float] | None = None
+    seed_sensors: tuple[tuple[str, str], ...] = ()
+
+
+CITIES: tuple[CityConfig, ...] = (
+    CityConfig(
+        key="treviso",
+        name="Treviso",
+        # Centralina ARPAV di via Lancieri di Novara (45.67172° N, 12.23781° E)
+        camx_point=(45.67172, 12.23781),
+        arpav_station_id="500000021",
+        arpav_station_label="TV Via Lancieri (500000021)",
+        arpav_rest_url=ARPAV_REST_URL,
+        sensor_community_bbox=(45.63, 12.19, 45.70, 12.28),
+        seed_sensors=(("53070", "sds011"),),
+    ),
+    CityConfig(
+        key="castelfranco",
+        name="Castelfranco Veneto",
+        # Centro di Castelfranco Veneto
+        camx_point=(45.67000, 11.92720),
+        arpav_station_id=None,
+        arpav_station_label=None,
+        arpav_rest_url=None,
+        sensor_community_bbox=(45.64, 11.88, 45.71, 11.99),
+        seed_sensors=(),
+    ),
 )
 
 KML_NS = "http://www.opengis.net/kml/2.2"
 MAX_HOURLY_ITEMS = 72
 DEFAULT_OUTPUT_PATH = Path(__file__).resolve().parent.parent / "docs" / "data" / "air_quality.json"
 
+DEFAULT_TIMEOUTS = (10, 15)
+DEFAULT_RETRY_DELAYS = (2,)
+RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
+
 
 def rome_now() -> datetime:
     """Restituisce data e ora correnti nel fuso orario Europe/Rome."""
     return datetime.now(ROME_TZ)
-
-
-DEFAULT_TIMEOUTS = (10, 15)
-DEFAULT_RETRY_DELAYS = (2,)
-RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
 
 
 def _append_query_param(url: str, key: str, value: str) -> str:
@@ -95,6 +118,14 @@ def _append_query_param(url: str, key: str, value: str) -> str:
     params = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != key]
     params.append((key, value))
     return urlunparse(parts._replace(query=urlencode(params)))
+
+
+def _redact_url(url: str) -> str:
+    """Nasconde i parametri query (es. token segreti) nei log."""
+    parts = urlparse(url)
+    if parts.query:
+        return urlunparse(parts._replace(query="..."))
+    return url
 
 
 def _decode_bridge_entry(entry: Any, expect_json: bool = False) -> Any:
@@ -111,14 +142,6 @@ def _decode_bridge_entry(entry: Any, expect_json: bool = False) -> Any:
     if expect_json and isinstance(data, str):
         return json.loads(data)
     return data
-
-
-def _redact_url(url: str) -> str:
-    """Nasconde i parametri query (es. token segreti) nei log."""
-    parts = urlparse(url)
-    if parts.query:
-        return urlunparse(parts._replace(query="..."))
-    return url
 
 
 def fetch_bridge_payload(bridge_url: str) -> dict[str, Any]:
@@ -219,62 +242,66 @@ def _normalize_sensor_list(sensors: list[dict[str, Any]]) -> list[dict[str, str]
     return [seen[k] for k in sorted(seen, key=lambda x: (len(x), x))]
 
 
-def empty_dataset() -> dict[str, Any]:
-    """Crea la struttura JSON iniziale del dataset."""
+def empty_dataset(cities: tuple[CityConfig, ...] = CITIES) -> dict[str, Any]:
+    """Crea la struttura JSON iniziale del dataset a partire da CITIES."""
+    cities_dict: dict[str, Any] = {}
+    for city in cities:
+        seed = [{"id": sid, "type": stype} for sid, stype in city.seed_sensors]
+        cities_dict[city.key] = {
+            "name": city.name,
+            "arpav_station": city.arpav_station_label,
+            "known_sensors": _normalize_sensor_list(seed),
+            "daily": {},
+            "hourly": [],
+        }
+
     return {
         "meta": {
             "updated_at": None,
+            "last_attempt_at": None,
+            "source_updated_at": {
+                "arpav_rest": None,
+                "camx": None,
+                "sensor_community": None,
+            },
             "thresholds": {"pm10": 50, "pm25": 25},
             "min_valid_hours": 18,
             "sources": {
                 "arpav_rest": ARPAV_REST_URL,
                 "camx_kml": "https://www.arpa.veneto.it/api/risorse/data-aria/Forecast/CAMx_4_PM10avrg_{24,48,72}.kml",
-                "sensor_community": "https://archive.sensor.community/ (auto-discovery + ID noti per Treviso e Castelfranco)",
+                "sensor_community": "https://archive.sensor.community/ (auto-discovery + ID noti)",
             },
         },
-        "cities": {
-            "treviso": {
-                "name": "Treviso",
-                "arpav_station": "TV Via Lancieri (500000021)",
-                "known_sensors": _normalize_sensor_list(
-                    SENSOR_COMMUNITY_CONFIG["treviso"]["seed_sensors"]
-                ),
-                "daily": {},
-                "hourly": [],
-            },
-            "castelfranco": {
-                "name": "Castelfranco Veneto",
-                "arpav_station": None,
-                "known_sensors": _normalize_sensor_list(
-                    SENSOR_COMMUNITY_CONFIG["castelfranco"]["seed_sensors"]
-                ),
-                "daily": {},
-                "hourly": [],
-            },
-        },
+        "cities": cities_dict,
     }
 
 
-def load_dataset(path: Path) -> dict[str, Any]:
+def load_dataset(path: Path, cities: tuple[CityConfig, ...] = CITIES) -> dict[str, Any]:
     """Carica il dataset esistente o ne inizializza uno vuoto."""
+    base = empty_dataset(cities)
     if not path.exists():
-        return empty_dataset()
+        return base
     with path.open("r", encoding="utf-8") as fh:
         data = json.load(fh)
-    base = empty_dataset()
-    base["meta"].update({k: v for k, v in data.get("meta", {}).items() if k != "sources"})
-    for city_key in ("treviso", "castelfranco"):
-        existing_city = data.get("cities", {}).get(city_key, {})
-        base["cities"][city_key]["daily"] = existing_city.get("daily", {})
-        base["cities"][city_key]["hourly"] = existing_city.get("hourly", [])
-        merged_sensors = base["cities"][city_key]["known_sensors"] + existing_city.get(
+
+    existing_meta = data.get("meta", {})
+    for key in ("updated_at", "last_attempt_at", "thresholds", "min_valid_hours"):
+        if key in existing_meta:
+            base["meta"][key] = existing_meta[key]
+    if isinstance(existing_meta.get("source_updated_at"), dict):
+        base["meta"]["source_updated_at"].update(existing_meta["source_updated_at"])
+
+    for city in cities:
+        existing_city = data.get("cities", {}).get(city.key, {})
+        base["cities"][city.key]["daily"] = existing_city.get("daily", {})
+        base["cities"][city.key]["hourly"] = existing_city.get("hourly", [])
+        merged_sensors = base["cities"][city.key]["known_sensors"] + existing_city.get(
             "known_sensors", []
         )
-        # Compatibilità con eventuale vecchio campo singolo sensor_community_id
         legacy_sid = existing_city.get("sensor_community_id")
         if legacy_sid:
             merged_sensors.append({"id": str(legacy_sid), "type": "sds011"})
-        base["cities"][city_key]["known_sensors"] = _normalize_sensor_list(merged_sensors)
+        base["cities"][city.key]["known_sensors"] = _normalize_sensor_list(merged_sensors)
     return base
 
 
@@ -294,6 +321,43 @@ def parse_camx_description(desc: str) -> tuple[float, float] | None:
     return None
 
 
+def _parse_kml_ring(coords_text: str) -> list[tuple[float, float]]:
+    """Converte il testo KML <coordinates> in una lista di punti (lon, lat)."""
+    ring: list[tuple[float, float]] = []
+    for token in coords_text.strip().split():
+        parts = token.split(",")
+        if len(parts) < 2:
+            continue
+        try:
+            lon = float(parts[0])
+            lat = float(parts[1])
+        except ValueError:
+            continue
+        ring.append((lon, lat))
+    return ring
+
+
+def point_in_polygon(lon: float, lat: float, ring: list[tuple[float, float]]) -> bool:
+    """Verifica con ray-casting se il punto (lon, lat) cade dentro il poligono KML."""
+    if len(ring) < 3:
+        return False
+    lons = [p[0] for p in ring]
+    lats = [p[1] for p in ring]
+    if lon < min(lons) or lon > max(lons) or lat < min(lats) or lat > max(lats):
+        return False
+
+    inside = False
+    j = len(ring) - 1
+    for i, (xi, yi) in enumerate(ring):
+        xj, yj = ring[j]
+        if (yi > lat) != (yj > lat):
+            x_intersect = (xj - xi) * (lat - yi) / (yj - yi) + xi
+            if lon < x_intersect:
+                inside = not inside
+        j = i
+    return inside
+
+
 def _find_child_text(element: ET.Element, tag: str) -> str:
     """Legge il testo di un sotto-elemento KML tollerando namespace KML o assente."""
     for candidate in (f"{{{KML_NS}}}{tag}", tag):
@@ -303,8 +367,11 @@ def _find_child_text(element: ET.Element, tag: str) -> str:
     return ""
 
 
-def parse_camx_kml(kml_text: str) -> dict[str, dict[str, dict[str, float]]]:
-    """Estrae le previsioni PM10 min/max per Treviso e Castelfranco da un file KML."""
+def parse_camx_kml(
+    kml_text: str,
+    cities: tuple[CityConfig, ...] = CITIES,
+) -> dict[str, dict[str, dict[str, float]]]:
+    """Estrae le previsioni PM10 min/max per le città configurate tramite point-in-polygon."""
     root = ET.fromstring(kml_text)
     results: dict[str, dict[str, dict[str, float]]] = {}
 
@@ -318,10 +385,8 @@ def parse_camx_kml(kml_text: str) -> dict[str, dict[str, dict[str, float]]]:
             continue
         date_iso = f"{raw_id[:4]}-{raw_id[4:6]}-{raw_id[6:8]}"
 
-        cf_mins: list[float] = []
-        cf_maxs: list[float] = []
-        tv_mins: list[float] = []
-        tv_maxs: list[float] = []
+        city_mins: dict[str, list[float]] = defaultdict(list)
+        city_maxs: dict[str, list[float]] = defaultdict(list)
 
         for pm in doc.findall(f".//{{{KML_NS}}}Placemark") + doc.findall(".//Placemark"):
             coords_el = pm.find(f".//{{{KML_NS}}}coordinates")
@@ -331,9 +396,11 @@ def parse_camx_kml(kml_text: str) -> dict[str, dict[str, dict[str, float]]]:
             if not coords:
                 continue
 
-            is_cf = CASTELFRANCO_COORDS_MARKER in coords
-            is_tv = TREVISO_COORDS_MARKER in coords
-            if not is_cf and not is_tv:
+            ring = _parse_kml_ring(coords)
+            matched_cities = [
+                city for city in cities if point_in_polygon(city.camx_point[1], city.camx_point[0], ring)
+            ]
+            if not matched_cities:
                 continue
 
             desc = _find_child_text(pm, "description")
@@ -341,24 +408,19 @@ def parse_camx_kml(kml_text: str) -> dict[str, dict[str, dict[str, float]]]:
             if parsed is None:
                 continue
             vmin, vmax = parsed
-            if is_cf:
-                cf_mins.append(vmin)
-                cf_maxs.append(vmax)
-            if is_tv:
-                tv_mins.append(vmin)
-                tv_maxs.append(vmax)
+            for city in matched_cities:
+                city_mins[city.key].append(vmin)
+                city_maxs[city.key].append(vmax)
 
         day_res: dict[str, dict[str, float]] = {}
-        if cf_mins:
-            day_res["castelfranco"] = {
-                "min": round(sum(cf_mins) / len(cf_mins), 2),
-                "max": round(sum(cf_maxs) / len(cf_maxs), 2),
-            }
-        if tv_mins:
-            day_res["treviso"] = {
-                "min": round(sum(tv_mins) / len(tv_mins), 2),
-                "max": round(sum(tv_maxs) / len(tv_maxs), 2),
-            }
+        for city in cities:
+            mins = city_mins.get(city.key)
+            maxs = city_maxs.get(city.key)
+            if mins and maxs:
+                day_res[city.key] = {
+                    "min": round(sum(mins) / len(mins), 2),
+                    "max": round(sum(maxs) / len(maxs), 2),
+                }
         if day_res:
             results[date_iso] = day_res
 
@@ -402,9 +464,11 @@ def parse_arpav_rest_hourly(
             continue
 
         ts_raw = str(row.get("DATA") or "").strip()
-        if len(ts_raw) < 13 or not re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}", ts_raw):
+        try:
+            dt = datetime.fromisoformat(ts_raw)
+        except ValueError:
             continue
-        ts_norm = ts_raw[:19] if len(ts_raw) >= 19 else f"{ts_raw[:13]}:00:00"
+        ts_norm = dt.replace(tzinfo=None).isoformat(timespec="seconds")
         date_iso = ts_norm[:10]
 
         entry = hourly_by_ts.setdefault(ts_norm, {"timestamp": ts_norm})
@@ -533,119 +597,131 @@ def sort_daily_dict(daily: dict[str, Any]) -> dict[str, Any]:
     return {k: daily[k] for k in sorted(daily)}
 
 
-def write_github_step_summary(rows: list[tuple[str, str, str]], updated_at: str | None) -> None:
-    """Scrive una tabella di stato leggibile in GitHub Actions Step Summary."""
-    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-    if not summary_path:
-        return
-    lines = [
-        "### Stato raccolta dati qualità aria",
-        "",
-        f"Ultimo tentativo: `{updated_at or '—'}`",
-        "",
-        "| Fonte | Esito | Dettaglio |",
-        "| :--- | :--- | :--- |",
-    ]
-    for source, state_label, detail in rows:
-        safe_detail = detail.replace("|", "/").replace("\n", " ")
-        lines.append(f"| {source} | {state_label} | {safe_detail} |")
-    lines.append("")
-    with Path(summary_path).open("a", encoding="utf-8") as fh:
-        fh.write("\n".join(lines))
+def save_dataset_atomic(output_path: Path, dataset: dict[str, Any]) -> None:
+    """Salva il JSON su file temporaneo e sostituisce atomicamente la destinazione."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=output_path.parent,
+            prefix=f".{output_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            json.dump(dataset, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, output_path)
+    except Exception:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
-def update_all_with_status(
-    output_path: Path,
-    now: datetime | None = None,
-    arpav_bridge_url: str | None = None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Esegue la raccolta da tutte le fonti, aggiorna il JSON e restituisce lo stato."""
-    current_time = now or rome_now()
-    dataset = load_dataset(output_path)
-    summary_rows: list[tuple[str, str, str]] = []
-
-    bridge_url = (
-        arpav_bridge_url
-        if arpav_bridge_url is not None
-        else os.environ.get("ARPAV_BRIDGE_URL", "")
-    ).strip()
-    bridge_payload: dict[str, Any] | None = None
-    if bridge_url:
-        try:
-            bridge_payload = fetch_bridge_payload(bridge_url)
-            LOGGER.info("Bridge Apps Script ARPAV interrogato con successo (%s)", bridge_payload.get("fetched_at"))
-        except Exception as exc:
-            LOGGER.warning("Errore interrogazione bridge Apps Script (provo diretto): %s", exc)
-            summary_rows.append(("Bridge Apps Script", "ERRORE", str(exc)))
-
-    # 1. Previsioni ARPAV CAMx (24, 48, 72h)
-    camx_ok = 0
+def collect_camx(
+    dataset: dict[str, Any],
+    cities: tuple[CityConfig, ...],
+    bridge_payload: dict[str, Any] | None,
+) -> tuple[bool, tuple[str, str, str]]:
+    """Raccoglie e aggiorna le previsioni CAMx per tutte le città configurate."""
+    camx_ok_count = 0
     camx_errors: list[str] = []
     camx_bridge = bridge_payload.get("camx", {}) if isinstance(bridge_payload, dict) else {}
-    for horizon, url in zip(("24", "48", "72"), CAMX_KML_URLS):
+
+    for horizon, url in CAMX_KML_URLS:
         name = url.rsplit("/", 1)[-1]
         try:
             if horizon in camx_bridge:
                 kml_text = _decode_bridge_entry(camx_bridge[horizon], expect_json=False)
             else:
                 kml_text = fetch_text(url)
-            forecasts = parse_camx_kml(kml_text)
+            forecasts = parse_camx_kml(kml_text, cities=cities)
             for date_iso, city_forecasts in forecasts.items():
                 for city_key, fc_vals in city_forecasts.items():
                     day_slot = dataset["cities"][city_key]["daily"].setdefault(date_iso, {})
                     day_slot["forecast"] = fc_vals
-            camx_ok += 1
+            camx_ok_count += 1
             LOGGER.info("CAMx %s: elaborate %d date", name, len(forecasts))
         except Exception as exc:
             camx_errors.append(f"{name}: {exc}")
             LOGGER.warning("Errore CAMx %s: %s", url, exc)
-    summary_rows.append(
-        (
-            "ARPAV CAMx KML",
-            "OK" if not camx_errors else ("Parziale" if camx_ok > 0 else "Errore"),
-            f"{camx_ok}/{len(CAMX_KML_URLS)} file elaborati"
-            + (f" ({'; '.join(camx_errors)})" if camx_errors else ""),
-        )
+
+    row = (
+        "ARPAV CAMx KML",
+        "OK" if not camx_errors else ("Parziale" if camx_ok_count > 0 else "Errore"),
+        f"{camx_ok_count}/{len(CAMX_KML_URLS)} file elaborati"
+        + (f" ({'; '.join(camx_errors)})" if camx_errors else ""),
     )
+    return camx_ok_count > 0, row
 
-    # 2. Centralina ufficiale ARPAV REST v1 (Treviso 500000021)
-    arpav_ok = False
-    arpav_error: str | None = None
-    try:
-        if isinstance(bridge_payload, dict) and "arpav_rest" in bridge_payload:
-            payload = _decode_bridge_entry(bridge_payload["arpav_rest"], expect_json=True)
-        else:
-            raw_json = fetch_text(ARPAV_REST_URL)
-            payload = json.loads(raw_json)
-        daily_map, hourly_list = parse_arpav_rest_hourly(payload)
-        tv_city = dataset["cities"]["treviso"]
-        for date_iso, arpav_vals in daily_map.items():
-            day_slot = tv_city["daily"].setdefault(date_iso, {})
-            day_slot["arpav"] = arpav_vals
-        tv_city["hourly"] = merge_hourly_series(tv_city["hourly"], hourly_list)
-        arpav_ok = len(hourly_list) > 0
-        latest_ts = hourly_list[-1]["timestamp"] if hourly_list else "nessuno"
-        summary_rows.append(
-            (
-                "ARPAV REST (Treviso)",
-                "OK" if arpav_ok else "Vuoto",
-                f"{len(daily_map)} giorni, {len(hourly_list)} ore (ultima: {latest_ts})",
+
+def collect_arpav(
+    dataset: dict[str, Any],
+    cities: tuple[CityConfig, ...],
+    bridge_payload: dict[str, Any] | None,
+) -> tuple[bool, str | None, tuple[str, str, str]]:
+    """Raccoglie e aggiorna i dati orari/giornalieri ARPAV REST per le città con centralina."""
+    arpav_cities = [c for c in cities if c.arpav_rest_url]
+    if not arpav_cities:
+        return True, None, ("ARPAV REST", "Saltato", "Nessuna stazione configurata")
+
+    all_ok = True
+    last_error: str | None = None
+    details: list[str] = []
+
+    for city in arpav_cities:
+        try:
+            if isinstance(bridge_payload, dict) and "arpav_rest" in bridge_payload and city.key == "treviso":
+                payload = _decode_bridge_entry(bridge_payload["arpav_rest"], expect_json=True)
+            else:
+                raw_json = fetch_text(city.arpav_rest_url)  # type: ignore[arg-type]
+                payload = json.loads(raw_json)
+
+            daily_map, hourly_list = parse_arpav_rest_hourly(payload)
+            city_obj = dataset["cities"][city.key]
+            for date_iso, arpav_vals in daily_map.items():
+                day_slot = city_obj["daily"].setdefault(date_iso, {})
+                day_slot["arpav"] = arpav_vals
+            city_obj["hourly"] = merge_hourly_series(city_obj["hourly"], hourly_list)
+
+            if not hourly_list:
+                all_ok = False
+            latest_ts = hourly_list[-1]["timestamp"] if hourly_list else "nessuno"
+            details.append(f"{city.name}: {len(daily_map)}g, {len(hourly_list)}h (ultima: {latest_ts})")
+            LOGGER.info(
+                "ARPAV REST (%s): aggiornati %d giorni e %d record orari",
+                city.key,
+                len(daily_map),
+                len(hourly_list),
             )
-        )
-        LOGGER.info(
-            "ARPAV REST: aggiornati %d giorni e %d record orari",
-            len(daily_map),
-            len(hourly_list),
-        )
-    except Exception as exc:
-        arpav_error = str(exc)
-        summary_rows.append(("ARPAV REST (Treviso)", "ERRORE", arpav_error))
-        LOGGER.error("Errore ARPAV REST: %s", exc)
+        except Exception as exc:
+            all_ok = False
+            last_error = str(exc)
+            details.append(f"{city.name}: ERRORE ({last_error})")
+            LOGGER.error("Errore ARPAV REST (%s): %s", city.key, exc)
 
-    # 3. Sensor.Community: auto-discovery su bbox + archivi CSV tolleranti a sensori offline
-    for city_key, cfg in SENSOR_COMMUNITY_CONFIG.items():
-        city_obj = dataset["cities"][city_key]
-        lat_min, lon_min, lat_max, lon_max = cfg["bbox"]
+    state_label = "OK" if all_ok else ("ERRORE" if last_error else "Vuoto")
+    return all_ok, last_error, ("ARPAV REST", state_label, "; ".join(details))
+
+
+def collect_sensor_community(
+    dataset: dict[str, Any],
+    cities: tuple[CityConfig, ...],
+    current_time: datetime,
+) -> tuple[bool, list[tuple[str, str, str]]]:
+    """Esegue auto-discovery e raccolta CSV Sensor.Community per le città configurate."""
+    rows: list[tuple[str, str, str]] = []
+    any_updated = False
+
+    for city in cities:
+        if city.sensor_community_bbox is None:
+            continue
+        city_obj = dataset["cities"][city.key]
+        lat_min, lon_min, lat_max, lon_max = city.sensor_community_bbox
         box_url = SENSOR_COMMUNITY_BOX_TEMPLATE.format(
             lat_min=lat_min,
             lon_min=lon_min,
@@ -661,16 +737,16 @@ def update_all_with_status(
                 )
                 LOGGER.info(
                     "Sensor.Community %s: sensori noti aggiornati (%d)",
-                    city_key,
+                    city.key,
                     len(city_obj["known_sensors"]),
                 )
         except Exception as exc:
-            LOGGER.warning("Errore auto-discovery Sensor.Community %s: %s", city_key, exc)
+            LOGGER.warning("Errore auto-discovery Sensor.Community %s: %s", city.key, exc)
 
         sensors = city_obj.get("known_sensors", [])
         if not sensors:
-            LOGGER.info("Sensor.Community %s: nessun sensore noto o attivo al momento", city_key)
-            summary_rows.append((f"Sensor.Community ({city_key})", "Nessun sensore", "0 sensori attivi/noti"))
+            LOGGER.info("Sensor.Community %s: nessun sensore noto o attivo al momento", city.key)
+            rows.append((f"Sensor.Community ({city.key})", "Nessun sensore", "0 sensori attivi/noti"))
             continue
 
         city_daily = city_obj["daily"]
@@ -696,14 +772,14 @@ def update_all_with_status(
                         LOGGER.info(
                             "Sensor.Community %s (%s) offline o archivio non disponibile per %s",
                             sid,
-                            city_key,
+                            city.key,
                             target_date,
                         )
                     else:
                         LOGGER.warning(
                             "Errore HTTP Sensor.Community %s (%s) %s: %s",
                             sid,
-                            city_key,
+                            city.key,
                             target_date,
                             exc,
                         )
@@ -711,7 +787,7 @@ def update_all_with_status(
                     LOGGER.warning(
                         "Errore Sensor.Community %s (%s) %s: %s",
                         sid,
-                        city_key,
+                        city.key,
                         target_date,
                         exc,
                     )
@@ -720,31 +796,98 @@ def update_all_with_status(
             if aggregated is not None:
                 city_daily.setdefault(target_date, {})["sensor_community"] = aggregated
                 updated_days += 1
-                LOGGER.info("Sensor.Community %s %s: %s", city_key, target_date, aggregated)
+                any_updated = True
+                LOGGER.info("Sensor.Community %s %s: %s", city.key, target_date, aggregated)
 
-        summary_rows.append(
+        rows.append(
             (
-                f"Sensor.Community ({city_key})",
+                f"Sensor.Community ({city.key})",
                 "OK",
                 f"{len(sensors)} sensori noti, {updated_days} giorni aggiornati",
             )
         )
 
-    for city_key in ("treviso", "castelfranco"):
-        dataset["cities"][city_key]["daily"] = sort_daily_dict(
-            dataset["cities"][city_key]["daily"]
+    return any_updated, rows
+
+
+def write_github_step_summary(rows: list[tuple[str, str, str]], updated_at: str | None) -> None:
+    """Scrive una tabella di stato leggibile in GitHub Actions Step Summary."""
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    lines = [
+        "### Stato raccolta dati qualità aria",
+        "",
+        f"Ultimo tentativo: `{updated_at or '—'}`",
+        "",
+        "| Fonte | Esito | Dettaglio |",
+        "| :--- | :--- | :--- |",
+    ]
+    for source, state_label, detail in rows:
+        safe_detail = detail.replace("|", "/").replace("\n", " ")
+        lines.append(f"| {source} | {state_label} | {safe_detail} |")
+    lines.append("")
+    with Path(summary_path).open("a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+
+
+def update_all_with_status(
+    output_path: Path,
+    now: datetime | None = None,
+    arpav_bridge_url: str | None = None,
+    cities: tuple[CityConfig, ...] = CITIES,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Coordina l'aggiornamento da tutte le fonti e salva atomicamente il dataset."""
+    current_time = now or rome_now()
+    attempt_iso = current_time.isoformat(timespec="seconds")
+    dataset = load_dataset(output_path, cities=cities)
+    summary_rows: list[tuple[str, str, str]] = []
+
+    bridge_url = (
+        arpav_bridge_url
+        if arpav_bridge_url is not None
+        else os.environ.get("ARPAV_BRIDGE_URL", "")
+    ).strip()
+    bridge_payload: dict[str, Any] | None = None
+    if bridge_url:
+        try:
+            bridge_payload = fetch_bridge_payload(bridge_url)
+            LOGGER.info("Bridge Apps Script ARPAV interrogato con successo (%s)", bridge_payload.get("fetched_at"))
+        except Exception as exc:
+            LOGGER.warning("Errore interrogazione bridge Apps Script (provo diretto): %s", exc)
+            summary_rows.append(("Bridge Apps Script", "ERRORE", str(exc)))
+
+    camx_ok, camx_row = collect_camx(dataset, cities, bridge_payload)
+    summary_rows.append(camx_row)
+
+    arpav_ok, arpav_error, arpav_row = collect_arpav(dataset, cities, bridge_payload)
+    summary_rows.append(arpav_row)
+
+    sc_updated, sc_rows = collect_sensor_community(dataset, cities, current_time)
+    summary_rows.extend(sc_rows)
+
+    for city in cities:
+        dataset["cities"][city.key]["daily"] = sort_daily_dict(
+            dataset["cities"][city.key]["daily"]
         )
 
-    dataset["meta"]["updated_at"] = current_time.isoformat(timespec="seconds")
+    dataset["meta"]["last_attempt_at"] = attempt_iso
+    source_ts = dataset["meta"]["source_updated_at"]
+    if camx_ok:
+        source_ts["camx"] = attempt_iso
+    if arpav_ok:
+        source_ts["arpav_rest"] = attempt_iso
+    if sc_updated:
+        source_ts["sensor_community"] = attempt_iso
+    if arpav_ok or camx_ok or sc_updated:
+        dataset["meta"]["updated_at"] = attempt_iso
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open("w", encoding="utf-8") as fh:
-        json.dump(dataset, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
+    save_dataset_atomic(output_path, dataset)
 
     status = {
         "arpav_ok": arpav_ok,
         "arpav_error": arpav_error,
+        "attempt_at": attempt_iso,
         "summary_rows": summary_rows,
     }
     return dataset, status
@@ -754,12 +897,14 @@ def update_all(
     output_path: Path,
     now: datetime | None = None,
     arpav_bridge_url: str | None = None,
+    cities: tuple[CityConfig, ...] = CITIES,
 ) -> dict[str, Any]:
     """Esegue la raccolta da tutte le fonti e aggiorna il file JSON."""
     dataset, _ = update_all_with_status(
         output_path,
         now=now,
         arpav_bridge_url=arpav_bridge_url,
+        cities=cities,
     )
     return dataset
 
@@ -787,11 +932,11 @@ def main() -> None:
         help="Esce con codice 1 se la fonte ARPAV REST fallisce (dopo aver salvato le altre fonti)",
     )
     args = parser.parse_args()
-    dataset, status = update_all_with_status(
+    _, status = update_all_with_status(
         args.output,
         arpav_bridge_url=args.arpav_bridge_url,
     )
-    write_github_step_summary(status["summary_rows"], dataset["meta"].get("updated_at"))
+    write_github_step_summary(status["summary_rows"], status["attempt_at"])
     if args.fail_on_arpav_error and not status["arpav_ok"]:
         LOGGER.error("Esecuzione fallita: ARPAV REST non disponibile (%s)", status["arpav_error"])
         sys.exit(1)

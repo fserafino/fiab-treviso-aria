@@ -26,21 +26,21 @@ SAMPLE_KML = """<?xml version="1.0" encoding="UTF-8"?>
         <name>Concentrazione PM10:</name>
         <description xmlns:kml="http://www.opengis.net/kml/2.2" xmlns="">tra 20 e 30 ug/m3</description>
         <Polygon><outerBoundaryIs><LinearRing>
-          <coordinates>11.8968,45.6410 11.9499504912504,45.6757033101612 11.8968,45.6410</coordinates>
+          <coordinates>11.890,45.640 11.890,45.680 11.950,45.680 11.950,45.640 11.890,45.640</coordinates>
         </LinearRing></outerBoundaryIs></Polygon>
       </Placemark>
       <Placemark>
         <name>Concentrazione PM10:</name>
-        <description xmlns="">tra 30 e 40 ug/m3</description>
+        <description xmlns="">tra 40 e 50 ug/m3</description>
         <Polygon><outerBoundaryIs><LinearRing>
-          <coordinates>11.9499504912504,45.6757033101612 11.9999,45.6900</coordinates>
+          <coordinates>11.750,45.380 11.750,45.420 11.820,45.420 11.820,45.380 11.750,45.380</coordinates>
         </LinearRing></outerBoundaryIs></Polygon>
       </Placemark>
       <Placemark>
         <name>Concentrazione PM10:</name>
         <description xmlns="">tra 10 e 20 ug/m3</description>
         <Polygon><outerBoundaryIs><LinearRing>
-          <coordinates>12.2063576330066,45.6687882510308 12.2084141484201,45.704735123971 12.25,45.70</coordinates>
+          <coordinates>12.2063576330066,45.6687882510308 12.2084141484201,45.704735123971 12.2597168979502,45.703281357447 12.2576276395018,45.6673362957659 12.2063576330066,45.6687882510308</coordinates>
         </LinearRing></outerBoundaryIs></Polygon>
       </Placemark>
     </Folder>
@@ -68,9 +68,17 @@ class TestFetchAirQuality(unittest.TestCase):
     def test_parse_camx_kml_valid_and_empty(self) -> None:
         parsed = faq.parse_camx_kml(SAMPLE_KML)
         self.assertIn("2026-12-20", parsed)
-        self.assertEqual(parsed["2026-12-20"]["castelfranco"], {"min": 25.0, "max": 35.0})
+        self.assertEqual(parsed["2026-12-20"]["castelfranco"], {"min": 20.0, "max": 30.0})
         self.assertEqual(parsed["2026-12-20"]["treviso"], {"min": 10.0, "max": 20.0})
         self.assertEqual(faq.parse_camx_kml(EMPTY_KML), {})
+
+    def test_point_in_polygon(self) -> None:
+        square = [(12.20, 45.66), (12.20, 45.70), (12.25, 45.70), (12.25, 45.66), (12.20, 45.66)]
+        # Centralina Via Lancieri
+        self.assertTrue(faq.point_in_polygon(12.23781, 45.67172, square))
+        # Punto esterno
+        self.assertFalse(faq.point_in_polygon(11.92720, 45.67000, square))
+        self.assertFalse(faq.point_in_polygon(12.23, 45.67, [(12.0, 45.0), (12.1, 45.1)]))
 
     def test_parse_arpav_rest_hourly(self) -> None:
         payload = {
@@ -377,6 +385,49 @@ class TestFetchAirQuality(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "Unauthorized"):
                 faq.fetch_bridge_payload("https://script.google.com/macros/s/demo/exec")
+
+    def test_source_updated_at_and_atomic_save(self) -> None:
+        arpav_ok_payload = json.dumps(
+            {"data": [{"DATA": "2026-12-21T08:00:00", "PARAMETRO": "PM102", "MEDIA": 12.0}]}
+        )
+        t1 = datetime(2026, 12, 21, 9, 0, tzinfo=timezone(timedelta(hours=1)))
+        t2 = datetime(2026, 12, 21, 15, 0, tzinfo=timezone(timedelta(hours=1)))
+
+        def fetch_t1(url: str, **kwargs: object) -> str:
+            if "CAMx_4_PM10avrg_24" in url:
+                return SAMPLE_KML
+            if "aria_valori_orari" in url:
+                return arpav_ok_payload
+            if "filter/box=" in url:
+                return "[]"
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+        def fetch_t2_arpav_down(url: str, **kwargs: object) -> str:
+            if "CAMx_4_PM10avrg_24" in url:
+                return SAMPLE_KML
+            if "aria_valori_orari" in url:
+                raise TimeoutError("timed out")
+            if "filter/box=" in url:
+                return "[]"
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "air_quality.json"
+            with mock.patch.object(faq, "fetch_text", side_effect=fetch_t1):
+                ds1, _ = faq.update_all_with_status(out_path, now=t1)
+            with mock.patch.object(faq, "fetch_text", side_effect=fetch_t2_arpav_down):
+                ds2, status2 = faq.update_all_with_status(out_path, now=t2)
+
+            self.assertFalse(status2["arpav_ok"])
+            self.assertEqual(ds2["meta"]["last_attempt_at"], t2.isoformat(timespec="seconds"))
+            self.assertEqual(ds2["meta"]["source_updated_at"]["camx"], t2.isoformat(timespec="seconds"))
+            # arpav_rest conserva il timestamp dell'ultimo aggiornamento riuscito (t1)
+            self.assertEqual(
+                ds2["meta"]["source_updated_at"]["arpav_rest"],
+                ds1["meta"]["source_updated_at"]["arpav_rest"],
+            )
+            # Nessun file temporaneo residuo
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["air_quality.json"])
 
 
 if __name__ == "__main__":

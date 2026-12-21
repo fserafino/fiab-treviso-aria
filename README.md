@@ -6,7 +6,7 @@ Cruscotto web statico e pipeline automatica (100% gratuiti su GitHub Pages + Git
 2. **Previsioni ARPAV / SPIAIR (CAMx)** via feed KML a 24, 48 e 72 ore (fascia min–max PM10) per Treviso e Castelfranco Veneto.
 3. **Sensor.Community / Luftdaten** (sensore `SDS011 #53070` a Treviso + auto-discovery e supporto multi-sensore intermittente per i sensori nell'area di Castelfranco Veneto) via archivi CSV giornalieri (`P1` PM10 e `P2` PM2.5).
 
-> **Nota sui sensori intermittenti di Castelfranco:** per Castelfranco Veneto non risultano centraline ARPAV locali; lo script effettua ad ogni run l'auto-discovery nell'area urbana (`SENSOR_COMMUNITY_CONFIG["castelfranco"]`) e gestisce senza errori eventuali giornate in cui uno o entrambi i sensori Sensor.Community sono spenti (calcolando la media solo sui sensori attivi). Se conosci già i due ID numerici esatti, puoi aggiungerli direttamente in `seed_sensors` dentro `scripts/fetch_air_quality.py`.
+> **Nota sui sensori intermittenti di Castelfranco:** per Castelfranco Veneto non risultano centraline ARPAV locali; lo script effettua ad ogni run l'auto-discovery nell'area urbana (configurata in `CITIES` dentro `scripts/fetch_air_quality.py`) e gestisce senza errori eventuali giornate in cui uno o entrambi i sensori Sensor.Community sono spenti (calcolando la media solo sui sensori attivi). Se conosci già i due ID numerici esatti, puoi aggiungerli direttamente in `seed_sensors` dentro `CITIES`.
 
 ---
 
