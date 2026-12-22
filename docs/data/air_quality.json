@@ -1,6 +1,12 @@
 {
   "meta": {
-    "updated_at": "2026-12-21T16:03:21+01:00",
+    "updated_at": "2026-12-22T01:28:54+01:00",
+    "last_attempt_at": "2026-12-22T01:28:54+01:00",
+    "source_updated_at": {
+      "arpav_rest": "2026-12-22T01:28:54+01:00",
+      "camx": "2026-12-22T01:28:54+01:00",
+      "sensor_community": "2026-12-22T01:28:54+01:00"
+    },
     "thresholds": {
       "pm10": 50,
       "pm25": 25
@@ -9,7 +15,7 @@
     "sources": {
       "arpav_rest": "https://api.arpa.veneto.it/REST/v1/aria_valori_orari?codseqst=500000021",
       "camx_kml": "https://www.arpa.veneto.it/api/risorse/data-aria/Forecast/CAMx_4_PM10avrg_{24,48,72}.kml",
-      "sensor_community": "https://archive.sensor.community/ (auto-discovery + ID noti per Treviso e Castelfranco)"
+      "sensor_community": "https://archive.sensor.community/ (auto-discovery + ID noti)"
     }
   },
   "cities": {
@@ -41,10 +47,10 @@
         },
         "2026-12-11": {
           "arpav": {
-            "pm10": 82.83,
-            "pm10_hours": 24,
-            "pm25": 69.17,
-            "pm25_hours": 24
+            "pm10": 78.95,
+            "pm10_hours": 22,
+            "pm25": 69.3,
+            "pm25_hours": 22
           }
         },
         "2026-12-12": {
@@ -165,8 +171,8 @@
             "max": 30.0
           },
           "arpav": {
-            "pm10": 18.07,
-            "pm10_hours": 15,
+            "pm10": 17.11,
+            "pm10_hours": 23,
             "pm25": 10.3,
             "pm25_hours": 1
           }
@@ -185,46 +191,6 @@
         }
       },
       "hourly": [
-        {
-          "timestamp": "2026-12-18T15:00:00",
-          "pm10": 11.6,
-          "pm25": 21.5
-        },
-        {
-          "timestamp": "2026-12-18T16:00:00",
-          "pm10": 13.7,
-          "pm25": 21.5
-        },
-        {
-          "timestamp": "2026-12-18T17:00:00",
-          "pm25": 21.5,
-          "pm10": 16.0
-        },
-        {
-          "timestamp": "2026-12-18T18:00:00",
-          "pm25": 21.5,
-          "pm10": 18.2
-        },
-        {
-          "timestamp": "2026-12-18T19:00:00",
-          "pm25": 21.5,
-          "pm10": 23.4
-        },
-        {
-          "timestamp": "2026-12-18T20:00:00",
-          "pm25": 21.5,
-          "pm10": 29.8
-        },
-        {
-          "timestamp": "2026-12-18T21:00:00",
-          "pm25": 21.5,
-          "pm10": 30.8
-        },
-        {
-          "timestamp": "2026-12-18T22:00:00",
-          "pm10": 31.8,
-          "pm25": 21.5
-        },
         {
           "timestamp": "2026-12-18T23:00:00",
           "pm10": 42.3,
@@ -530,6 +496,38 @@
         {
           "timestamp": "2026-12-21T14:00:00",
           "pm10": 2.9
+        },
+        {
+          "timestamp": "2026-12-21T15:00:00",
+          "pm10": 0.3
+        },
+        {
+          "timestamp": "2026-12-21T16:00:00",
+          "pm10": 0.0
+        },
+        {
+          "timestamp": "2026-12-21T17:00:00",
+          "pm10": 6.3
+        },
+        {
+          "timestamp": "2026-12-21T18:00:00",
+          "pm10": 22.4
+        },
+        {
+          "timestamp": "2026-12-21T19:00:00",
+          "pm10": 26.4
+        },
+        {
+          "timestamp": "2026-12-21T20:00:00",
+          "pm10": 26.0
+        },
+        {
+          "timestamp": "2026-12-21T21:00:00",
+          "pm10": 21.9
+        },
+        {
+          "timestamp": "2026-12-21T22:00:00",
+          "pm10": 19.1
         }
       ]
     },
@@ -546,8 +544,8 @@
         },
         "2026-12-21": {
           "forecast": {
-            "min": 12.5,
-            "max": 22.5
+            "min": 10.0,
+            "max": 20.0
           }
         },
         "2026-12-22": {
